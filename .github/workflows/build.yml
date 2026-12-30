@@ -1,0 +1,32 @@
+name: Build Windows Binaries
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build KuroKaze CLI and WPF GUI
+        shell: cmd
+        run: call build.bat
+
+      - name: Upload built EXEs as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KuroKaze-x64
+          path: |
+            AsusFanControl.exe
+            AsusFanControl.exe.config
+            AsusFanControlGUI.exe
+            AsusFanControlGUI.exe.config
+            run.bat
+            assets/app.ico
+            assets/icon_256.png

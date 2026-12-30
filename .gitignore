@@ -1,0 +1,21 @@
+# Local runtime configuration & logs
+settings.json
+launch.log
+*.log
+*.tmp
+*.user
+Thumbs.db
+desktop.ini
+
+# Compiled binaries (rebuild with build.bat / build-installer.bat)
+*.exe
+*.pdb
+
+# Third-party proprietary binaries (do not redistribute in git; attach locally before running build-installer.bat)
+AsusWinIO64.dll
+PsExec.exe
+
+# Visual Studio / IDE folders
+.vs/
+bin/
+obj/
