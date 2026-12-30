@@ -162,6 +162,11 @@ namespace AsusFanControl
                     _atk.Dispose();
                     _atk = null;
                 }
+                if (_ipc != null)
+                {
+                    _ipc.Dispose();
+                    _ipc = null;
+                }
                 if (_winIoInitialized)
                 {
                     try { AsusWinIO64.ShutdownWinIo(); } catch { }
@@ -403,6 +408,21 @@ namespace AsusFanControl
         {
             if (BackendName == "ATKACPI" && _atk != null) return _atk.GetPerfMode();
             return -1;
+        }
+
+        public bool TryReloadServiceBackend()
+        {
+            if (IsServiceBacked && _ipc != null)
+            {
+                bool ok = _ipc.ReloadBackend();
+                if (ok && !string.IsNullOrEmpty(_ipc.BackendName))
+                {
+                    BackendName = _ipc.BackendName;
+                    _lastIpcStatus = null;
+                }
+                return ok;
+            }
+            return false;
         }
 
         public bool SetPerfMode(int mode)

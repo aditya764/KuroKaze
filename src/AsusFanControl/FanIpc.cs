@@ -10,8 +10,9 @@ using System.Text;
 namespace AsusFanControl
 {
     /// <summary>
-    /// Strictly local, whitelisted Named Pipe protocol between the non-elevated KuroKaze GUI
-    /// and the LocalSystem KuroKazeSvc helper service. Zero network, zero PsExec, zero shell execution.
+    /// High-speed, strictly local, whitelisted Named Pipe protocol replacing PsExec.exe.
+    /// Zero network, zero ADMIN$, zero SMB, zero shell execution, MIT-licensed pure C#.
+    /// Uses a reusable persistent connection for sub-millisecond latency with automatic reconnect.
     /// </summary>
     public static class FanIpc
     {
@@ -71,17 +72,77 @@ namespace AsusFanControl
         public List<int> Rpms = new List<int>();
     }
 
-    public class FanIpcClient
+    public class FanIpcClient : IDisposable
     {
+        private readonly object _connLock = new object();
+        private NamedPipeClientStream _pipe;
+        private StreamWriter _writer;
+        private StreamReader _reader;
+        private bool _disposed;
+
         public bool IsConnected { get; private set; }
         public string BackendName { get; private set; }
         public int FanCount { get; private set; }
         public bool ArmouryCrateDetected { get; private set; }
         public string LastWriteStatus { get; private set; }
 
+        public string Request(string command, int timeoutMs = 600)
+        {
+            if (string.IsNullOrEmpty(command) || _disposed) return null;
+            lock (_connLock)
+            {
+                // Try existing persistent pipe first, then one clean reconnect
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        if (_pipe == null || !_pipe.IsConnected)
+                        {
+                            CloseLocked();
+                            NamedPipeClientStream np = new NamedPipeClientStream(
+                                ".", FanIpc.PipeName, PipeDirection.InOut, PipeOptions.None);
+                            np.Connect(timeoutMs);
+                            _pipe = np;
+                            _writer = new StreamWriter(np, FanIpc.Utf8NoBom, 512, true);
+                            _writer.AutoFlush = true;
+                            _reader = new StreamReader(np, FanIpc.Utf8NoBom, false, 512, true);
+                        }
+
+                        _writer.WriteLine(command);
+                        string line = _reader.ReadLine();
+                        if (line != null) return line;
+                        CloseLocked();
+                    }
+                    catch
+                    {
+                        CloseLocked();
+                    }
+                }
+                IsConnected = false;
+                return null;
+            }
+        }
+
+        private void CloseLocked()
+        {
+            if (_writer != null) { try { _writer.Dispose(); } catch { } _writer = null; }
+            if (_reader != null) { try { _reader.Dispose(); } catch { } _reader = null; }
+            if (_pipe != null) { try { _pipe.Dispose(); } catch { } _pipe = null; }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            lock (_connLock)
+            {
+                CloseLocked();
+            }
+        }
+
         public bool TryPing(int timeoutMs = 300)
         {
-            string resp = FanIpc.SendRequest("PING", timeoutMs);
+            string resp = Request("PING", timeoutMs);
             if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK PONG ", StringComparison.Ordinal))
             {
                 IsConnected = false;
@@ -104,9 +165,27 @@ namespace AsusFanControl
             return false;
         }
 
+        public bool ReloadBackend()
+        {
+            string resp = Request("RELOAD", 3000);
+            if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK RELOADED ", StringComparison.Ordinal))
+            {
+                string[] parts = resp.Split(' ');
+                if (parts.Length >= 4)
+                {
+                    BackendName = parts[2];
+                    int fc;
+                    if (int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out fc))
+                        FanCount = fc;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public FanIpcStatus GetStatus()
         {
-            string resp = FanIpc.SendRequest("STATUS", 900);
+            string resp = Request("STATUS", 900);
             if (string.IsNullOrEmpty(resp) || !resp.StartsWith("OK ", StringComparison.Ordinal))
                 return null;
 
@@ -145,7 +224,7 @@ namespace AsusFanControl
         {
             int idx = Math.Max(0, Math.Min(15, fanIndex));
             int pct = percent <= 0 ? 0 : Math.Max(1, Math.Min(100, percent));
-            string resp = FanIpc.SendRequest("SET " + idx + " " + pct, 1200);
+            string resp = Request("SET " + idx + " " + pct, 1200);
             if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK", StringComparison.Ordinal))
             {
                 LastWriteStatus = resp.Length > 3 ? resp.Substring(3) : "WinIO OK";
@@ -158,7 +237,7 @@ namespace AsusFanControl
         public bool SetAllFansPercent(int percent)
         {
             int pct = percent <= 0 ? 0 : Math.Max(1, Math.Min(100, percent));
-            string resp = FanIpc.SendRequest("SETALL " + pct, 1200);
+            string resp = Request("SETALL " + pct, 1200);
             if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK", StringComparison.Ordinal))
             {
                 LastWriteStatus = resp.Length > 3 ? resp.Substring(3) : "WinIO OK";
@@ -171,7 +250,7 @@ namespace AsusFanControl
         public bool SetFanDutyByte(int fanIndex, byte duty)
         {
             int idx = Math.Max(0, Math.Min(15, fanIndex));
-            string resp = FanIpc.SendRequest("SETDUTY " + idx + " " + duty, 1200);
+            string resp = Request("SETDUTY " + idx + " " + duty, 1200);
             if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK", StringComparison.Ordinal))
             {
                 LastWriteStatus = resp.Length > 3 ? resp.Substring(3) : "WinIO OK";
@@ -183,7 +262,7 @@ namespace AsusFanControl
 
         public bool SetAllFansDutyByte(byte duty)
         {
-            string resp = FanIpc.SendRequest("SETALLDUTY " + duty, 1200);
+            string resp = Request("SETALLDUTY " + duty, 1200);
             if (!string.IsNullOrEmpty(resp) && resp.StartsWith("OK", StringComparison.Ordinal))
             {
                 LastWriteStatus = resp.Length > 3 ? resp.Substring(3) : "WinIO OK";

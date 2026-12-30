@@ -86,6 +86,7 @@ namespace AsusFanControlGUI
         private TextBlock _guardBadgeText;
         private Border _guardBadgeBorder;
         private Border _demoBanner;
+        private TextBlock _liveBadgeText;
 
         // Curve refs
         private FanCurveEditor _curveEditor;
@@ -478,7 +479,7 @@ namespace AsusFanControlGUI
             };
             StackPanel pc = new StackPanel { Orientation = Orientation.Horizontal };
             pc.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(sc), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center });
-            pc.Children.Add(new TextBlock
+            _liveBadgeText = new TextBlock
             {
                 Text = _demoMode ? "PREVIEW" : ("LIVE · " + _control.BackendName),
                 FontFamily = Theme.FontMono,
@@ -486,7 +487,8 @@ namespace AsusFanControlGUI
                 FontWeight = FontWeights.Bold,
                 Foreground = new SolidColorBrush(sc),
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            pc.Children.Add(_liveBadgeText);
             pill.Child = pc;
             left.Children.Add(pill);
             bar.Children.Add(left);
@@ -1491,17 +1493,36 @@ namespace AsusFanControlGUI
             catch { }
 
             string detail = string.IsNullOrEmpty(_control.InitError) ? "no hardware response" : _control.InitError;
+            bool hasWinIoDll = File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AsusWinIO64.dll"));
             string msg;
             string btnLabel;
+            bool openFolderAction = false;
+            bool restartSvcAction = false;
             if (_control.IsAvailable && _control.BackendName == "ATKACPI" && _control.ArmouryCrateDetected)
             {
-                msg = "Armoury Crate active — click Switch to WinIO to control fans without stopping it.";
-                btnLabel = "Switch to WinIO";
+                if (!hasWinIoDll)
+                {
+                    msg = "Armoury Crate active — place AsusWinIO64.dll in the app folder & restart KuroKazeSvc to override it.";
+                    btnLabel = "Open App Folder";
+                    openFolderAction = true;
+                }
+                else if (_control.IsServiceBacked)
+                {
+                    msg = "Armoury Crate active — AsusWinIO64.dll found; click Switch to WinIO to hot-reload service.";
+                    btnLabel = "Switch to WinIO";
+                    restartSvcAction = true;
+                }
+                else
+                {
+                    msg = "Armoury Crate active — click Switch to WinIO to control fans without stopping it.";
+                    btnLabel = "Switch to WinIO";
+                }
             }
             else if (isSystem)
             {
                 msg = "Running as SYSTEM, but WinIO did not respond (" + detail + ").";
                 btnLabel = "View Log";
+                openFolderAction = true;
             }
             else
             {
@@ -1544,9 +1565,31 @@ namespace AsusFanControlGUI
             };
             btn.MouseLeftButtonDown += delegate
             {
-                if (isSystem)
+                if (openFolderAction)
                 {
                     try { Process.Start("explorer.exe", AppDomain.CurrentDomain.BaseDirectory); } catch { }
+                }
+                else if (restartSvcAction)
+                {
+                    // Hot-reload KuroKazeSvc directly over persistent pipe (zero UAC, zero PsExec!)
+                    if (_control.TryReloadServiceBackend() && _control.BackendName == "WinIO")
+                    {
+                        _demoBanner.Visibility = Visibility.Collapsed;
+                        if (_liveBadgeText != null) _liveBadgeText.Text = "LIVE · " + _control.BackendName;
+                        PollTelemetryOnce(false);
+                        return;
+                    }
+                    try
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c sc stop KuroKazeSvc & ping 127.0.0.1 -n 3 >nul & sc start KuroKazeSvc");
+                        psi.Verb = "runas";
+                        psi.UseShellExecute = true;
+                        psi.WindowStyle = ProcessWindowStyle.Hidden;
+                        Process p = Process.Start(psi);
+                        if (p != null) p.WaitForExit(8000);
+                        RelaunchViaRunBat();
+                    }
+                    catch { }
                 }
                 else
                 {

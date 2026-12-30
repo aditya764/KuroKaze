@@ -6,8 +6,8 @@ setlocal EnableExtensions
 :: 1. Fast path: If KuroKazeSvc local helper service is running, launch the UI
 ::    directly as the normal user (ZERO UAC prompt, ZERO PsExec, ZERO SMB).
 :: 2. Admin path: Start KuroKazeSvc if installed but stopped.
-:: 3. Portable fallback: Hardened PsExec launcher (cleans stale PSEXESVC and
-::    retries up to 3 times to survive boot / Modern Standby races).
+:: 3. Portable fallback: If WinIO DLL + PsExec are present, run hardened PsExec;
+::    otherwise launch directly via native ATKACPI (zero errors on public portable).
 :: ---------------------------------------------------------------------------
 
 set "APPDIR=%~dp0"
@@ -20,10 +20,25 @@ if not exist "%APPDIR%\AsusFanControlGUI.exe" goto :missing_gui
 sc.exe query KuroKazeSvc 2>nul | findstr /I "RUNNING" >nul 2>&1
 if not errorlevel 1 goto :launch_via_service
 
-:: Need admin either to start KuroKazeSvc or to run portable PsExec fallback
+:: Pure portable path without service or PsExec/WinIO -> launch directly (native ATKACPI)
+sc.exe query KuroKazeSvc >nul 2>&1
+if errorlevel 1 goto :check_portable_direct
+
+:: Service exists but is stopped -> need admin to start it
 fltmc >nul 2>&1
 if errorlevel 1 goto :elevate
 goto :admin_ok
+
+:check_portable_direct
+if not exist "%APPDIR%\AsusWinIO64.dll" goto :launch_direct_atkacpi
+if not exist "%APPDIR%\PsExec.exe" goto :launch_direct_atkacpi
+fltmc >nul 2>&1
+if errorlevel 1 goto :elevate
+goto :admin_ok
+
+:launch_direct_atkacpi
+start "" "%APPDIR%\AsusFanControlGUI.exe"
+exit /b 0
 
 :elevate
 echo Requesting administrative privileges...
@@ -55,10 +70,11 @@ start "" "%APPDIR%\AsusFanControlGUI.exe" --winio
 exit /b 0
 
 :try_psexec
+if not exist "%APPDIR%\AsusWinIO64.dll" goto :launch_direct_atkacpi
+if not exist "%APPDIR%\PsExec.exe" goto :launch_direct_atkacpi
+
 echo KuroKazeSvc not active. Launching WinIO backend as SYSTEM via PsExec...
 echo [%DATE% %TIME%] Launching WinIO backend as SYSTEM via PsExec >> "%LOGFILE%"
-
-if not exist "%APPDIR%\PsExec.exe" goto :missing_psexec
 
 :: Ensure local services required by PsExec are running (harmless if already started)
 sc.exe start LanmanServer >nul 2>&1
@@ -116,7 +132,7 @@ echo Checking log: "%LOGFILE%"
 echo.
 type "%LOGFILE%"
 echo.
-echo Tip: Reinstall KuroKaze-Setup.exe to register KuroKazeSvc and bypass PsExec completely.
+echo Tip: Run KuroKaze-Setup to register KuroKazeSvc and bypass PsExec completely.
 echo Press any key to close this window.
 pause >nul
 exit /b %PSEXIT%
@@ -124,11 +140,5 @@ exit /b %PSEXIT%
 :missing_gui
 echo Error: AsusFanControlGUI.exe not found in "%APPDIR%"
 echo [%DATE% %TIME%] ERROR: AsusFanControlGUI.exe missing >> "%LOGFILE%"
-pause
-exit /b 1
-
-:missing_psexec
-echo Error: PsExec.exe not found in "%APPDIR%"
-echo [%DATE% %TIME%] ERROR: PsExec.exe missing >> "%LOGFILE%"
 pause
 exit /b 1

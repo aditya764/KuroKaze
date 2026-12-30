@@ -9,8 +9,11 @@ using System.Threading;
 namespace AsusFanControl
 {
     /// <summary>
-    /// Minimal LocalSystem Windows Service hosting AsusWinIO64.dll over a strictly local Named Pipe.
-    /// Runs offline with zero PsExec, zero ADMIN$, zero SMB, and zero Armoury Crate disruption.
+    /// Native, lightweight LocalSystem Windows Service replacing PsExec.exe.
+    /// - Zero ADMIN$, zero SMB, zero C:\Windows\PSEXESVC.exe, zero Wi-Fi dependency.
+    /// - Persistent multi-request Named Pipe loop (sub-millisecond IPC latency).
+    /// - Hot-reloads AsusWinIO64.dll automatically if dropped in later (no manual restart needed).
+    /// - Keeps Armoury Crate running untouched.
     /// </summary>
     public class KuroKazeService : ServiceBase
     {
@@ -18,6 +21,7 @@ namespace AsusFanControl
         private AsusControl _control;
         private volatile bool _stopping;
         private volatile bool _initializing = true;
+        private DateTime _lastWinIoCheck = DateTime.MinValue;
         private Thread _listenThread;
         private Thread _initThread;
 
@@ -91,25 +95,33 @@ namespace AsusFanControl
             }
         }
 
+        private static bool HasWinIoDll()
+        {
+            return File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AsusWinIO64.dll"));
+        }
+
         private void InitializeBackendWithRetry()
         {
             try
             {
                 // Prefer WinIO as SYSTEM so fan control works without stopping Armoury Crate.
-                // Retry briefly after boot/Modern Standby in case EC driver is still settling.
-                for (int attempt = 0; attempt < 4 && !_stopping; attempt++)
+                // Skip useless WinIO retries if AsusWinIO64.dll is not present yet.
+                if (HasWinIoDll())
                 {
-                    AsusControl ctl = new AsusControl(true, true);
-                    if (ctl.IsAvailable)
+                    for (int attempt = 0; attempt < 4 && !_stopping; attempt++)
                     {
-                        lock (_ctlLock) { _control = ctl; }
-                        return;
+                        AsusControl ctl = new AsusControl(true, true);
+                        if (ctl.IsAvailable)
+                        {
+                            lock (_ctlLock) { _control = ctl; }
+                            return;
+                        }
+                        ctl.Dispose();
+                        if (attempt < 3) Thread.Sleep(1200);
                     }
-                    ctl.Dispose();
-                    if (attempt < 3) Thread.Sleep(1500);
                 }
 
-                // Fallback to native ATKACPI if WinIO is unsupported on this laptop model
+                // Fallback to native ATKACPI if WinIO is absent or unsupported
                 if (!_stopping)
                 {
                     AsusControl fallback = new AsusControl(false, true);
@@ -121,6 +133,25 @@ namespace AsusFanControl
             {
                 _initializing = false;
             }
+        }
+
+        private bool TryHotReloadWinIoLocked()
+        {
+            if (!HasWinIoDll()) return false;
+            if (_control != null && _control.IsAvailable && _control.BackendName == "WinIO") return true;
+
+            AsusControl candidate = new AsusControl(true, true);
+            if (candidate.IsAvailable)
+            {
+                if (_control != null)
+                {
+                    try { _control.Dispose(); } catch { }
+                }
+                _control = candidate;
+                return true;
+            }
+            candidate.Dispose();
+            return false;
         }
 
         private void PipeServerLoop()
@@ -150,7 +181,7 @@ namespace AsusFanControl
                         break;
                     }
 
-                    // Hand off each short stateless request to ThreadPool so slow clients cannot stall others
+                    // Keep connection open for persistent multi-request pipelining (sub-ms IPC)
                     NamedPipeServerStream accepted = server;
                     server = null;
                     ThreadPool.QueueUserWorkItem(delegate { HandleClient(accepted); });
@@ -175,15 +206,18 @@ namespace AsusFanControl
                 using (StreamWriter writer = new StreamWriter(server, FanIpc.Utf8NoBom, 512, true))
                 {
                     writer.AutoFlush = true;
-                    string line = reader.ReadLine();
-                    if (line == null) return;
-                    if (line.Length > 128)
+                    while (!_stopping && server.IsConnected)
                     {
-                        writer.WriteLine("ERR TOO_LONG");
-                        return;
+                        string line = reader.ReadLine();
+                        if (line == null) break;
+                        if (line.Length > 128)
+                        {
+                            writer.WriteLine("ERR TOO_LONG");
+                            continue;
+                        }
+                        string reply = ProcessCommand(line.Trim());
+                        writer.WriteLine(reply);
                     }
-                    string reply = ProcessCommand(line.Trim());
-                    writer.WriteLine(reply);
                 }
             }
             catch { }
@@ -203,6 +237,28 @@ namespace AsusFanControl
 
             lock (_ctlLock)
             {
+                if (op == "RELOAD")
+                {
+                    TryHotReloadWinIoLocked();
+                    if (_control == null || !_control.IsAvailable)
+                    {
+                        _control = new AsusControl(false, true);
+                    }
+                    if (_control == null || !_control.IsAvailable) return "ERR UNAVAILABLE";
+                    return string.Format(CultureInfo.InvariantCulture, "OK RELOADED {0} {1}",
+                        _control.BackendName, _control.HealthyTable_FanCounts());
+                }
+
+                // Auto-upgrade from ATKACPI to WinIO if user dropped AsusWinIO64.dll into folder
+                if (op == "PING" && (_control == null || _control.BackendName != "WinIO"))
+                {
+                    if ((DateTime.UtcNow - _lastWinIoCheck).TotalSeconds > 2.0)
+                    {
+                        _lastWinIoCheck = DateTime.UtcNow;
+                        if (HasWinIoDll()) TryHotReloadWinIoLocked();
+                    }
+                }
+
                 if (_control == null || !_control.IsAvailable)
                     return "ERR UNAVAILABLE";
 

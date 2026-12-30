@@ -50,7 +50,7 @@ namespace AsusFanControlInstaller
     public static class InstallerEngine
     {
         public const string AppName = "KuroKaze";
-        public const string AppVersion = "2.0.0";
+        public const string AppVersion = "2.0.1";
         public const string Publisher = "KuroKaze";
         public const string UninstallKeyName = "KuroKaze_Thermal";
         public const string ShortcutName = "KuroKaze.lnk";
@@ -189,20 +189,27 @@ namespace AsusFanControlInstaller
             }
 
             string runBat = Path.Combine(targetDir, "run.bat");
+            string guiExe = Path.Combine(targetDir, "AsusFanControlGUI.exe");
             string iconPath = Path.Combine(targetDir, "assets", "app.ico");
 
-            // Install & start local SYSTEM helper service (eliminates PsExec & ADMIN$ errors completely)
+            // Install & start local SYSTEM helper service (replaces PsExec completely)
+            bool svcInstalled = false;
             if (IsAdministrator())
             {
                 progress(80, "Installing KuroKazeSvc helper service...");
-                InstallAndStartHelperService(Path.Combine(targetDir, "AsusFanControl.exe"));
+                svcInstalled = InstallAndStartHelperService(Path.Combine(targetDir, "AsusFanControl.exe"));
             }
+
+            // When KuroKazeSvc is installed, launch GUI directly (ZERO cmd.exe flash, ZERO PsExec!)
+            string shortcutTarget = svcInstalled ? guiExe : runBat;
+            string shortcutArgs = svcInstalled ? "--winio" : "";
+            int shortcutStyle = svcInstalled ? 1 : 7;
 
             if (opt.CreateDesktopShortcut)
             {
                 progress(84, "Creating Desktop shortcut...");
                 string deskDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                CreateShortcut(Path.Combine(deskDir, ShortcutName), runBat, targetDir, iconPath, "Launch KuroKaze (Offline WinIO — works with Armoury Crate)", 7);
+                CreateShortcut(Path.Combine(deskDir, ShortcutName), shortcutTarget, targetDir, iconPath, "Launch KuroKaze (Offline WinIO — works with Armoury Crate)", shortcutStyle, shortcutArgs);
             }
 
             if (opt.CreateStartMenuShortcut)
@@ -212,7 +219,7 @@ namespace AsusFanControlInstaller
                     Environment.GetFolderPath(Environment.SpecialFolder.Programs),
                     "KuroKaze");
                 Directory.CreateDirectory(progDir);
-                CreateShortcut(Path.Combine(progDir, ShortcutName), runBat, targetDir, iconPath, "Launch KuroKaze (WinIO SYSTEM)", 7);
+                CreateShortcut(Path.Combine(progDir, ShortcutName), shortcutTarget, targetDir, iconPath, "Launch KuroKaze (Offline WinIO)", shortcutStyle, shortcutArgs);
                 CreateShortcut(Path.Combine(progDir, "Uninstall KuroKaze.lnk"), uninstExe, targetDir, iconPath, "Uninstall KuroKaze", 1, "--uninstall");
             }
 
@@ -220,7 +227,7 @@ namespace AsusFanControlInstaller
             {
                 progress(93, "Configuring startup shortcut...");
                 string startupDir = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-                CreateShortcut(Path.Combine(startupDir, ShortcutName), runBat, targetDir, iconPath, "Launch KuroKaze at sign-in", 7);
+                CreateShortcut(Path.Combine(startupDir, ShortcutName), shortcutTarget, targetDir, iconPath, "Launch KuroKaze at sign-in", shortcutStyle, shortcutArgs);
             }
 
             if (opt.RegisterUninstall)
@@ -469,25 +476,31 @@ namespace AsusFanControlInstaller
             catch { }
         }
 
-        private static void InstallAndStartHelperService(string cliExePath)
+        private static bool InstallAndStartHelperService(string cliExePath)
         {
             try
             {
-                if (!File.Exists(cliExePath)) return;
+                if (!File.Exists(cliExePath)) return false;
                 string binPathArg = "\\\"" + cliExePath + "\\\" --service";
                 int exists = RunSc("query " + FanIpcServiceName, 3000);
+                int cfgRc;
                 if (exists == 0)
                 {
-                    RunSc("config " + FanIpcServiceName + " binPath= \"" + binPathArg + "\" start= auto DisplayName= \"KuroKaze Thermal Helper\"", 5000);
+                    cfgRc = RunSc("config " + FanIpcServiceName + " binPath= \"" + binPathArg + "\" start= auto DisplayName= \"KuroKaze Thermal Helper\"", 5000);
                 }
                 else
                 {
-                    RunSc("create " + FanIpcServiceName + " binPath= \"" + binPathArg + "\" start= auto DisplayName= \"KuroKaze Thermal Helper\"", 5000);
+                    cfgRc = RunSc("create " + FanIpcServiceName + " binPath= \"" + binPathArg + "\" start= auto DisplayName= \"KuroKaze Thermal Helper\"", 5000);
                 }
-                RunSc("description " + FanIpcServiceName + " \"Local offline ASUS WinIO thermal control service for KuroKaze (no PsExec, works alongside Armoury Crate).\"", 4000);
+                RunSc("description " + FanIpcServiceName + " \"Native local ASUS thermal service replacing PsExec (offline, works alongside Armoury Crate).\"", 4000);
+                RunSc("failure " + FanIpcServiceName + " reset= 60 actions= restart/2000/restart/5000/none/0", 4000);
                 RunSc("start " + FanIpcServiceName, 6000);
+                return cfgRc == 0;
             }
-            catch { }
+            catch
+            {
+                return false;
+            }
         }
 
         private static void RemoveHelperService()
