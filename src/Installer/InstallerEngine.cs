@@ -36,12 +36,14 @@ namespace AsusFanControlInstaller
         public string ResourceName { get; set; }
         public string RelativePath { get; set; }
         public string DisplayName { get; set; }
+        public bool Optional { get; set; }
 
-        public PayloadItem(string res, string rel, string disp)
+        public PayloadItem(string res, string rel, string disp, bool optional = false)
         {
             ResourceName = res;
             RelativePath = rel;
             DisplayName = disp;
+            Optional = optional;
         }
     }
 
@@ -64,8 +66,8 @@ namespace AsusFanControlInstaller
             new PayloadItem("AsusFanControl.exe.config", "AsusFanControl.exe.config", "CLI offline config"),
             new PayloadItem("AsusFanControlGUI.exe", "AsusFanControlGUI.exe", "Control dashboard UI"),
             new PayloadItem("AsusFanControlGUI.exe.config", "AsusFanControlGUI.exe.config", "GUI offline config"),
-            new PayloadItem("AsusWinIO64.dll", "AsusWinIO64.dll", "ASUS WinIO driver library"),
-            new PayloadItem("PsExec.exe", "PsExec.exe", "Sysinternals SYSTEM launcher"),
+            new PayloadItem("AsusWinIO64.dll", "AsusWinIO64.dll", "ASUS WinIO driver library", true),
+            new PayloadItem("PsExec.exe", "PsExec.exe", "Sysinternals SYSTEM launcher", true),
             new PayloadItem("run.bat", "run.bat", "Elevation launcher script"),
             new PayloadItem("app.ico", "assets\\app.ico", "Application icon"),
             new PayloadItem("icon_256.png", "assets\\icon_256.png", "High-DPI brand icon"),
@@ -160,7 +162,14 @@ namespace AsusFanControlInstaller
                 using (Stream src = asm.GetManifestResourceStream(p.ResourceName))
                 {
                     if (src == null)
+                    {
+                        if (p.Optional)
+                        {
+                            progress(pct, "Skipping optional " + p.RelativePath + " (not bundled)...");
+                            continue;
+                        }
                         throw new InvalidOperationException("Embedded payload missing: " + p.ResourceName);
+                    }
                     using (FileStream dst = File.Create(outPath))
                     {
                         src.CopyTo(dst);

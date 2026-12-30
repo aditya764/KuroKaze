@@ -7,9 +7,10 @@ launch.log
 Thumbs.db
 desktop.ini
 
-# Compiled binaries (rebuild with build.bat / build-installer.bat)
+# Compiled binaries & release archives (rebuild with build.bat / build-installer.bat)
 *.exe
 *.pdb
+*.zip
 
 # Third-party proprietary binaries (do not redistribute in git; attach locally before running build-installer.bat)
 AsusWinIO64.dll
