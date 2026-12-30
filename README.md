@@ -10,6 +10,7 @@
   </p>
 
   <p>
+    <img src="https://img.shields.io/badge/Best%20For-ASUS%20TUF%20Laptops-FF2E4C?style=for-the-badge" alt="Best for ASUS TUF Laptops" />
     <img src="https://img.shields.io/badge/Mode-100%25%20Offline-FF2E4C?style=for-the-badge" alt="100% Offline" />
     <img src="https://img.shields.io/badge/Platform-Windows%20x64-120C11?style=for-the-badge&logo=windows&logoColor=FF2E4C" alt="Windows x64" />
     <img src="https://img.shields.io/badge/Runtime-.NET%204.0%20WPF-C084FC?style=for-the-badge" alt=".NET 4.0 WPF" />
@@ -22,6 +23,9 @@
 </div>
 
 <br />
+
+> [!IMPORTANT]
+> **⚡ Best for ASUS TUF Laptops** — Purpose-tuned for **ASUS TUF Gaming** series laptops (such as A15 / F15 / A17 / F17 with `ASUS System Control Interface v3` / `ATKACPI`), including direct hardware curve support, dual CPU + GPU fan control, and offline operation. Also works with compatible ASUS laptops supporting `ATKACPI` or `AsusWinIO64.dll`.
 
 ## Showcase
 
