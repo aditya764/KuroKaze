@@ -120,7 +120,11 @@ namespace AsusFanControl
             Console.WriteLine("IsAdmin     : " + pr.IsInRole(WindowsBuiltInRole.Administrator));
             Console.WriteLine("SessionId   : " + Process.GetCurrentProcess().SessionId);
             Console.WriteLine("BaseDir     : " + baseDir);
-            Console.WriteLine("WinIO DLL   : " + (File.Exists(Path.Combine(baseDir, "AsusWinIO64.dll")) ? "Found" : "MISSING"));
+            string winIoPath = AsusSystemAnalysis.AsusWinIO64.FindAvailableDllPath();
+            string winIoInfo = string.IsNullOrEmpty(winIoPath)
+                ? "MISSING"
+                : (winIoPath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase) ? "Local" : ("DriverStore (" + winIoPath + ")"));
+            Console.WriteLine("WinIO DLL   : " + winIoInfo);
             Console.WriteLine("PsExec.exe  : " + (File.Exists(Path.Combine(baseDir, "PsExec.exe")) ? "Found" : "MISSING"));
             using (AsusControl control = new AsusControl())
             {

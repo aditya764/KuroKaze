@@ -50,7 +50,7 @@ namespace AsusFanControlInstaller
     public static class InstallerEngine
     {
         public const string AppName = "KuroKaze";
-        public const string AppVersion = "2.0.1";
+        public const string AppVersion = "2.0.2";
         public const string Publisher = "KuroKaze";
         public const string UninstallKeyName = "KuroKaze_Thermal";
         public const string ShortcutName = "KuroKaze.lnk";

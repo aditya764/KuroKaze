@@ -97,7 +97,7 @@ namespace AsusFanControl
 
         private static bool HasWinIoDll()
         {
-            return File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AsusWinIO64.dll"));
+            return !string.IsNullOrEmpty(AsusSystemAnalysis.AsusWinIO64.FindAvailableDllPath());
         }
 
         private void InitializeBackendWithRetry()

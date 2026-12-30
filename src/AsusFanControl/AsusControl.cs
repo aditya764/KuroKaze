@@ -97,16 +97,16 @@ namespace AsusFanControl
                     }
                 }
 
-                // 2. Legacy Fallback: AsusWinIO64.dll (older non-ATKACPI ASUS laptops)
+                // 2. WinIO backend (local copy OR official signed DriverStore copy from asussci2.inf)
                 try
                 {
-                    string dllPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AsusWinIO64.dll");
-                    if (!File.Exists(dllPath))
+                    string loadErr;
+                    if (!AsusWinIO64.TryPreload(out loadErr))
                     {
                         IsAvailable = false;
                         BackendName = "None";
                         if (string.IsNullOrEmpty(InitError))
-                            InitError = _atk != null ? _atk.InitError : "No ASUS thermal backend found.";
+                            InitError = loadErr ?? (_atk != null ? _atk.InitError : "No ASUS thermal backend found.");
                         return;
                     }
 

@@ -1493,7 +1493,7 @@ namespace AsusFanControlGUI
             catch { }
 
             string detail = string.IsNullOrEmpty(_control.InitError) ? "no hardware response" : _control.InitError;
-            bool hasWinIoDll = File.Exists(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AsusWinIO64.dll"));
+            bool hasWinIoDll = !string.IsNullOrEmpty(AsusSystemAnalysis.AsusWinIO64.FindAvailableDllPath());
             string msg;
             string btnLabel;
             bool openFolderAction = false;
