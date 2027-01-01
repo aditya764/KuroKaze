@@ -157,6 +157,8 @@ namespace AsusFanControlGUI
             AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
             Closing += OnWindowClosing;
             Loaded += OnWindowLoaded;
+            StateChanged += delegate { if (WindowState != WindowState.Minimized && IsVisible) EnsureRenderLoop(); };
+            IsVisibleChanged += delegate { if (IsVisible && WindowState != WindowState.Minimized) EnsureRenderLoop(); };
         }
 
         private void EnsurePerFanList()
@@ -1778,6 +1780,7 @@ namespace AsusFanControlGUI
             {
                 PlayTabEntrance3D(activeView);
             }
+            if (tabName == "Overview" && IsLoaded) EnsureRenderLoop();
 
             foreach (KeyValuePair<string, Border> kv in _tabButtons)
             {
@@ -2344,15 +2347,22 @@ namespace AsusFanControlGUI
                 if (_activeTab == "Overview")
                 {
                     _tempDial.StepAnimation(dt);
-                    for (int i = 0; i < _fanCards.Count; i++)
-                        _fanCards[i].Gauge.StepAnimation(dt);
                 }
+                keepRunning = true;
+            }
+
+            // Keep fan rotors spinning continuously at full GPU refresh rate while Overview is visible
+            // (character & backdrop stay completely still when settled)
+            if (_activeTab == "Overview" && _fanCards.Count > 0)
+            {
+                for (int i = 0; i < _fanCards.Count; i++)
+                    _fanCards[i].Gauge.StepAnimation(dt);
                 keepRunning = true;
             }
 
             if (!keepRunning)
             {
-                // Completely detach CompositionTarget.Rendering when idle -> 0% animation CPU!
+                // Detach loop automatically when minimized/hidden or on Curve/Settings with no active burst
                 StopRenderLoop();
             }
         }

@@ -228,6 +228,52 @@ namespace AsusFanControlGUI
         private double _targetDuty = 0.0;
         private bool _isManual = false;
         private static readonly Geometry BladeGeom = CreateBladeGeometry();
+        private static readonly Geometry TomoeGeom = CreateTomoeGeometry(44, 9.5);
+        private static readonly SolidColorBrush TrackBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 36, 18, 24)));
+        private static readonly Pen TrackPen = FreezePen(TrackBrush, 4.6);
+        private static readonly SolidColorBrush InkBlackBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 8, 3, 5)));
+        private static readonly SolidColorBrush PupilRedBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 255, 52, 82)));
+        private static readonly SolidColorBrush GlintBrush = Freeze(new SolidColorBrush(Color.FromArgb(75, 255, 235, 240)));
+        private static readonly Pen IrisEdgePen = FreezePen(Freeze(new SolidColorBrush(Color.FromArgb(255, 10, 4, 6))), 2.2);
+        private static readonly Pen IrisInnerRingPen = FreezePen(Freeze(new SolidColorBrush(Color.FromArgb(140, 12, 4, 6))), 1.0);
+        private static readonly Pen BladeEdgePen = FreezePen(Freeze(new SolidColorBrush(Color.FromArgb(80, 255, 70, 95))), 0.7);
+        private static readonly Pen TomoeRingPen = FreezePen(InkBlackBrush, 2.2);
+        private static readonly Pen PupilEdgePen = FreezePen(Freeze(new SolidColorBrush(Color.FromArgb(255, 10, 4, 6))), 1.0);
+        private static readonly RadialGradientBrush IrisGradBrush = CreateIrisGrad();
+        private Color _cachedAccent = Color.FromArgb(0, 0, 0, 0);
+        private RadialGradientBrush _cachedHaloGrad;
+        private Pen _cachedArcGlowPen;
+        private Pen _cachedArcPen;
+
+        private static SolidColorBrush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+        private static Pen FreezePen(Brush b, double t)
+        {
+            Pen p = new Pen(b, t);
+            p.StartLineCap = PenLineCap.Round;
+            p.EndLineCap = PenLineCap.Round;
+            p.Freeze();
+            return p;
+        }
+        private static RadialGradientBrush CreateIrisGrad()
+        {
+            RadialGradientBrush r = new RadialGradientBrush(Color.FromArgb(255, 255, 42, 68), Color.FromArgb(255, 118, 9, 24));
+            r.GradientStops.Add(new GradientStop(Color.FromArgb(255, 225, 24, 52), 0.52));
+            r.Freeze();
+            return r;
+        }
+
+        private void EnsureAccentBrushes(Color accent, double ringStroke)
+        {
+            if (_cachedHaloGrad != null && _cachedAccent == accent) return;
+            _cachedAccent = accent;
+            RadialGradientBrush halo = new RadialGradientBrush(
+                Color.FromArgb(72, accent.R, accent.G, accent.B),
+                Color.FromArgb(0, accent.R, accent.G, accent.B));
+            halo.Freeze();
+            _cachedHaloGrad = halo;
+            _cachedArcGlowPen = FreezePen(Freeze(new SolidColorBrush(Color.FromArgb(70, accent.R, accent.G, accent.B))), ringStroke + 5);
+            _cachedArcPen = FreezePen(Freeze(new SolidColorBrush(accent)), ringStroke);
+        }
 
         public double Rpm
         {
@@ -253,9 +299,9 @@ namespace AsusFanControlGUI
 
         public void StepAnimation(double dt)
         {
-            // Speed proportional to RPM (gentle glide when RPM=0/auto-idle)
-            double rpmEff = _rpm > 50 ? _rpm : (_targetDuty > 0 ? _targetDuty * 45.0 : 120.0);
-            double degPerSec = 18.0 + (rpmEff / 5500.0) * 620.0;
+            // Speed proportional to live RPM (never stalls/pauses; smooth glide even at idle)
+            double rpmEff = _rpm > 50 ? _rpm : (_targetDuty > 0 ? _targetDuty * 45.0 : 180.0);
+            double degPerSec = 34.0 + (rpmEff / 5500.0) * 720.0;
             _angle = (_angle + degPerSec * dt) % 360.0;
 
             double diff = _targetDuty - _displayDuty;
@@ -288,9 +334,9 @@ namespace AsusFanControlGUI
             return g;
         }
 
-        private static void DrawTomoe(DrawingContext dc, double dist, double size, Brush brush)
+        private static Geometry CreateTomoeGeometry(double dist, double size)
         {
-            // Classic comma-shaped tomoe bead pointing tangentially along the Sharingan ring
+            // Classic comma-shaped tomoe bead (cached & frozen once!)
             PathFigure fig = new PathFigure();
             fig.StartPoint = new Point(0, -dist - size);
             fig.IsClosed = true;
@@ -311,7 +357,8 @@ namespace AsusFanControlGUI
                 true));
             PathGeometry g = new PathGeometry();
             g.Figures.Add(fig);
-            dc.DrawGeometry(brush, null, g);
+            g.Freeze();
+            return g;
         }
 
         protected override void OnRender(DrawingContext dc)
@@ -325,16 +372,14 @@ namespace AsusFanControlGUI
 
             Color accent = _isManual ? Theme.DutyColor(_displayDuty) : Color.FromArgb(255, 225, 29, 72);
             if (_rpm <= 10 && !_isManual) accent = Theme.TextMutedColor;
+            EnsureAccentBrushes(accent, ringStroke);
 
-            // Deep crimson ambient Sharingan glow halo
-            RadialGradientBrush fanGlow = new RadialGradientBrush(
-                Color.FromArgb(72, accent.R, accent.G, accent.B),
-                Color.FromArgb(0, accent.R, accent.G, accent.B));
-            dc.DrawEllipse(fanGlow, null, c, outerR + 8, outerR + 8);
+            // Cached deep crimson ambient glow halo
+            dc.DrawEllipse(_cachedHaloGrad, null, c, outerR + 8, outerR + 8);
 
             // Outer duty track ring
             double ringR = outerR;
-            dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb(255, 36, 18, 24)), ringStroke), c, ringR, ringR);
+            dc.DrawEllipse(null, TrackPen, c, ringR, ringR);
 
             // Outer duty progress arc (starts at -90 deg top)
             double normDuty = _displayDuty > 0
@@ -353,74 +398,52 @@ namespace AsusFanControlGUI
                 PathGeometry pg = new PathGeometry();
                 pg.Figures.Add(pf);
 
-                Pen glowPen = new Pen(new SolidColorBrush(Color.FromArgb(70, accent.R, accent.G, accent.B)), ringStroke + 5);
-                glowPen.StartLineCap = PenLineCap.Round;
-                glowPen.EndLineCap = PenLineCap.Round;
-                dc.DrawGeometry(null, glowPen, pg);
-
-                Pen arcPen = new Pen(new SolidColorBrush(accent), ringStroke);
-                arcPen.StartLineCap = PenLineCap.Round;
-                arcPen.EndLineCap = PenLineCap.Round;
-                dc.DrawGeometry(null, arcPen, pg);
+                dc.DrawGeometry(null, _cachedArcGlowPen, pg);
+                dc.DrawGeometry(null, _cachedArcPen, pg);
             }
 
-            // Sharingan Crimson Iris!
+            // Cached Sharingan Crimson Iris
             double irisR = outerR - 6.0;
-            RadialGradientBrush irisGrad = new RadialGradientBrush(
-                Color.FromArgb(255, 255, 42, 68),
-                Color.FromArgb(255, 118, 9, 24));
-            irisGrad.GradientStops.Add(new GradientStop(Color.FromArgb(255, 225, 24, 52), 0.52));
-            dc.DrawEllipse(irisGrad, new Pen(new SolidColorBrush(Color.FromArgb(255, 10, 4, 6)), 2.2), c, irisR, irisR);
+            dc.DrawEllipse(IrisGradBrush, IrisEdgePen, c, irisR, irisR);
+            dc.DrawEllipse(null, IrisInnerRingPen, c, irisR * 0.62, irisR * 0.62);
 
-            // Subtle dark inner iris ring
-            dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb(140, 12, 4, 6)), 1.0), c, irisR * 0.62, irisR * 0.62);
-
-            // Rotating Sharingan pattern:
-            // Auto/EC = hypnotic 3-Tomoe Sharingan, Manual/Curve = fierce 3-blade Mangekyo!
+            // Smoothly rotating pattern (Auto/EC = 3-Tomoe, Manual/Curve = 3-blade Mangekyo)
             double scale = irisR / 72.0;
             dc.PushTransform(new TranslateTransform(c.X, c.Y));
             dc.PushTransform(new ScaleTransform(scale, scale));
             dc.PushTransform(new RotateTransform(_angle));
 
-            SolidColorBrush inkBlack = new SolidColorBrush(Color.FromArgb(255, 8, 3, 5));
             if (_isManual || _displayDuty > 0)
             {
-                // 3-blade Mangekyo Sharingan pinwheel
                 for (int i = 0; i < 3; i++)
                 {
                     dc.PushTransform(new RotateTransform(i * 120.0));
-                    dc.DrawGeometry(inkBlack, new Pen(new SolidColorBrush(Color.FromArgb(80, 255, 70, 95)), 0.7), BladeGeom);
+                    dc.DrawGeometry(InkBlackBrush, BladeEdgePen, BladeGeom);
                     dc.Pop();
                 }
             }
             else
             {
-                // 3-Tomoe Sharingan ring + commas
-                dc.DrawEllipse(null, new Pen(inkBlack, 2.2), new Point(0, 0), 44, 44);
+                dc.DrawEllipse(null, TomoeRingPen, new Point(0, 0), 44, 44);
                 for (int i = 0; i < 3; i++)
                 {
                     dc.PushTransform(new RotateTransform(i * 120.0));
-                    DrawTomoe(dc, 44, 9.5, inkBlack);
+                    dc.DrawGeometry(InkBlackBrush, null, TomoeGeom);
                     dc.Pop();
                 }
-                // Center black pupil
-                dc.DrawEllipse(inkBlack, null, new Point(0, 0), 14, 14);
+                dc.DrawEllipse(InkBlackBrush, null, new Point(0, 0), 14, 14);
             }
 
             dc.Pop(); // rotate
             dc.Pop(); // scale
             dc.Pop(); // translate
 
-            // Glowing crimson eye pupil dot in Mangekyo mode / subtle glint in Tomoe mode
             if (_isManual || _displayDuty > 0)
             {
                 double dotR = Math.Max(4.5, irisR * 0.16);
-                dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(255, 255, 52, 82)),
-                    new Pen(new SolidColorBrush(Color.FromArgb(255, 10, 4, 6)), 1.0), c, dotR, dotR);
+                dc.DrawEllipse(PupilRedBrush, PupilEdgePen, c, dotR, dotR);
             }
-            // Tiny glass eye specular reflection
-            dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(75, 255, 235, 240)), null,
-                new Point(c.X - irisR * 0.34, c.Y - irisR * 0.34), irisR * 0.11, irisR * 0.08);
+            dc.DrawEllipse(GlintBrush, null, new Point(c.X - irisR * 0.34, c.Y - irisR * 0.34), irisR * 0.11, irisR * 0.08);
         }
     }
 
