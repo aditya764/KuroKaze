@@ -547,10 +547,7 @@ namespace AsusFanControlGUI
             }
         }
 
-        protected override void OnRender(DrawingContext dc)
-        {
-            RebuildStaticLayers(false);
-        }
+        // Do NOT call RenderOpen() on child DrawingVisuals inside OnRender (causes WPF re-entrancy)!
     }
 
     // -------------------------------------------------------------------------

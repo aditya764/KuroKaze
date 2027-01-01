@@ -67,6 +67,8 @@ namespace AsusFanControlGUI
         private readonly bool _demoMode;
         private readonly int _fanCount;
 
+        private readonly object _hwWriteLock = new object();
+        private bool _pollInFlight = false;
         private readonly List<TelemetrySample> _history = new List<TelemetrySample>();
         private readonly List<FanCardRefs> _fanCards = new List<FanCardRefs>();
         private int[] _lastAppliedDuty;
@@ -2112,54 +2114,77 @@ namespace AsusFanControlGUI
         // ---------------------------------------------------------------------
         private void ApplyCurrentModeToHardware()
         {
-            if (_settings.Mode == "Auto")
+            // Snapshot desired state & update UI IMMEDIATELY (zero UI-thread freeze on click!)
+            string mode = _settings.Mode;
+            bool syncAll = _settings.SyncAllFans;
+            int fanSpeed = _settings.ClampDuty(_settings.FanSpeed);
+            int[] perFan = new int[_fanCount];
+            byte[] curveTemps = null;
+            byte[] curveDuties = null;
+            int curveFallbackDuty = _settings.EvaluateCurve(_currentTemp);
+            for (int i = 0; i < _fanCount; i++)
+                perFan[i] = _settings.ClampDuty(syncAll ? fanSpeed : _settings.PerFanSpeeds[i]);
+
+            if (mode == "Curve" && _control.IsAvailable && _control.SupportsHardwareCurves)
             {
-                for (int i = 0; i < _fanCount; i++) _lastAppliedDuty[i] = 0;
-                if (_control.IsAvailable) _control.SetFanSpeeds(0);
-            }
-            else if (_settings.Mode == "Manual")
-            {
-                for (int i = 0; i < _fanCount; i++)
-                {
-                    int target = _settings.ClampDuty(_settings.SyncAllFans ? _settings.FanSpeed : _settings.PerFanSpeeds[i]);
-                    if (_lastAppliedDuty[i] != target)
-                    {
-                        _lastAppliedDuty[i] = target;
-                        if (_control.IsAvailable) _control.SetFanSpeed(target, (byte)i);
-                    }
-                }
-            }
-            else if (_settings.Mode == "Curve")
-            {
-                if (_control.IsAvailable && _control.SupportsHardwareCurves)
-                {
-                    // Push real 8-point hardware curve directly into ASUS EC firmware!
-                    byte[] temps = new byte[] { 40, 50, 58, 66, 74, 82, 88, 95 };
-                    byte[] duties = new byte[8];
-                    for (int k = 0; k < 8; k++)
-                        duties[k] = (byte)_settings.EvaluateCurve(temps[k]);
-                    for (int i = 0; i < _fanCount; i++)
-                    {
-                        _control.WriteHardwareCurve(i, temps, duties);
-                    }
-                    _lastAppliedDuty[0] = _settings.EvaluateCurve(_currentTemp);
-                }
-                else
-                {
-                    int target = _settings.EvaluateCurve(_currentTemp);
-                    for (int i = 0; i < _fanCount; i++)
-                    {
-                        if (_lastAppliedDuty[i] != target)
-                        {
-                            _lastAppliedDuty[i] = target;
-                            if (_control.IsAvailable) _control.SetFanSpeed(target, (byte)i);
-                        }
-                    }
-                }
+                curveTemps = new byte[] { 40, 50, 58, 66, 74, 82, 88, 95 };
+                curveDuties = new byte[8];
+                for (int k = 0; k < 8; k++) curveDuties[k] = (byte)_settings.EvaluateCurve(curveTemps[k]);
             }
 
             UpdateFanCardsVisuals();
             UpdateFooterStatus();
+
+            if (!_control.IsAvailable) return;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                lock (_hwWriteLock)
+                {
+                    try
+                    {
+                        if (mode == "Auto")
+                        {
+                            for (int i = 0; i < _fanCount; i++) _lastAppliedDuty[i] = 0;
+                            _control.SetFanSpeeds(0);
+                        }
+                        else if (mode == "Manual")
+                        {
+                            for (int i = 0; i < _fanCount; i++)
+                            {
+                                int target = perFan[i];
+                                if (_lastAppliedDuty[i] != target)
+                                {
+                                    _lastAppliedDuty[i] = target;
+                                    _control.SetFanSpeed(target, (byte)i);
+                                }
+                            }
+                        }
+                        else if (mode == "Curve")
+                        {
+                            if (curveTemps != null && curveDuties != null)
+                            {
+                                for (int i = 0; i < _fanCount; i++)
+                                    _control.WriteHardwareCurve(i, curveTemps, curveDuties);
+                                _lastAppliedDuty[0] = curveFallbackDuty;
+                            }
+                            else
+                            {
+                                for (int i = 0; i < _fanCount; i++)
+                                {
+                                    if (_lastAppliedDuty[i] != curveFallbackDuty)
+                                    {
+                                        _lastAppliedDuty[i] = curveFallbackDuty;
+                                        _control.SetFanSpeed(curveFallbackDuty, (byte)i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(UpdateFooterStatus));
+            });
         }
 
         private void SeedDemoHistory()
@@ -2186,19 +2211,62 @@ namespace AsusFanControlGUI
         {
             if (_control.IsAvailable)
             {
-                ulong t = _control.Thermal_Read_Cpu_Temperature();
-                if (t > 0 && t < 130) _currentTemp = (double)t;
-
-                List<int> speeds = _control.GetFanSpeeds();
-                for (int i = 0; i < _fanCount; i++)
+                if (_pollInFlight) return;
+                _pollInFlight = true;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
                 {
-                    _currentRpms[i] = (i < speeds.Count) ? Math.Max(0, speeds[i]) : 0;
-                }
+                    double cpuT = 0;
+                    int[] rpms = new int[_fanCount];
+                    int? gpuTemp = null, board = null, gpuVram = null;
+                    try
+                    {
+                        lock (_hwWriteLock)
+                        {
+                            ulong t = _control.Thermal_Read_Cpu_Temperature();
+                            if (t > 0 && t < 130) cpuT = (double)t;
 
-                // Optional secondary sensors
-                int? gpuTemp = _control.ReadGpuTemperatureSafe();
-                int? board = _control.ReadBoardTemperatureSafe();
-                int? gpuVram = _control.ReadGpuVramTemperatureSafe();
+                            List<int> speeds = _control.GetFanSpeeds();
+                            for (int i = 0; i < _fanCount; i++)
+                                rpms[i] = (i < speeds.Count) ? Math.Max(0, speeds[i]) : 0;
+
+                            gpuTemp = _control.ReadGpuTemperatureSafe();
+                            board = _control.ReadBoardTemperatureSafe();
+                            gpuVram = _control.ReadGpuVramTemperatureSafe();
+                        }
+                    }
+                    catch { }
+
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                    {
+                        _pollInFlight = false;
+                        if (cpuT > 0) _currentTemp = cpuT;
+                        for (int i = 0; i < _fanCount; i++) _currentRpms[i] = rpms[i];
+                        FinishTelemetrySample(gpuTemp, board, gpuVram);
+                    }));
+                });
+                return;
+            }
+
+            // Smooth realistic preview simulation
+            _demoPhase += 0.28;
+            int targetDuty = _settings.Mode == "Manual"
+                ? _settings.ClampDuty(_settings.FanSpeed)
+                : (_settings.Mode == "Curve" ? _settings.EvaluateCurve(_currentTemp) : 48);
+
+            double coolEffect = (targetDuty - 48) * 0.14;
+            _currentTemp = Math.Max(36, Math.Min(92, 54.0 + Math.Sin(_demoPhase) * 6.5 + Math.Cos(_demoPhase * 0.43) * 3.0 - coolEffect));
+            for (int i = 0; i < _fanCount; i++)
+            {
+                int targetRpm = (int)(650 + targetDuty * 46.5 + i * 190 + Math.Sin(_demoPhase * 1.7 + i) * 65);
+                _currentRpms[i] = Math.Max(0, targetRpm);
+            }
+            FinishTelemetrySample(null, null, null);
+        }
+
+        private void FinishTelemetrySample(int? gpuTemp, int? board, int? gpuVram)
+        {
+            if (_control.IsAvailable)
+            {
                 List<string> extra = new List<string>();
                 if (gpuTemp.HasValue) extra.Add("GPU " + gpuTemp.Value + "°C");
                 if (board.HasValue) extra.Add("BOARD " + board.Value + "°C");
@@ -2214,24 +2282,8 @@ namespace AsusFanControlGUI
                     _extraSensorText.Visibility = Visibility.Visible;
                 }
             }
-            else
-            {
-                // Smooth realistic preview simulation
-                _demoPhase += 0.28;
-                int targetDuty = _settings.Mode == "Manual"
-                    ? _settings.ClampDuty(_settings.FanSpeed)
-                    : (_settings.Mode == "Curve" ? _settings.EvaluateCurve(_currentTemp) : 48);
 
-                double coolEffect = (targetDuty - 48) * 0.14;
-                _currentTemp = Math.Max(36, Math.Min(92, 54.0 + Math.Sin(_demoPhase) * 6.5 + Math.Cos(_demoPhase * 0.43) * 3.0 - coolEffect));
-                for (int i = 0; i < _fanCount; i++)
-                {
-                    int targetRpm = (int)(650 + targetDuty * 46.5 + i * 190 + Math.Sin(_demoPhase * 1.7 + i) * 65);
-                    _currentRpms[i] = Math.Max(0, targetRpm);
-                }
-            }
-
-            // Apply curve mode with hysteresis (only needed for polling backends like WinIO; ATKACPI runs in hardware!)
+            // Apply curve mode with hysteresis (only needed for polling backends like WinIO)
             if (_settings.Mode == "Curve" && !_control.SupportsHardwareCurves)
             {
                 if (Math.Abs(_currentTemp - _lastCurveTemp) >= _settings.CurveHysteresisC || _lastCurveTemp < -100)
@@ -2241,18 +2293,27 @@ namespace AsusFanControlGUI
                 }
             }
 
-            // WinIO keep-alive: re-assert manual PWM duty every ~6s while Armoury Crate is running
+            // WinIO keep-alive: re-assert manual PWM duty every ~6s while Armoury Crate is running (off UI thread!)
             if (_control.IsAvailable && _control.BackendName == "WinIO" && _settings.Mode == "Manual" && _control.ArmouryCrateDetected)
             {
                 _winIoKeepAliveTicks++;
                 if (_winIoKeepAliveTicks >= 3)
                 {
                     _winIoKeepAliveTicks = 0;
+                    int[] targets = new int[_fanCount];
                     for (int i = 0; i < _fanCount; i++)
+                        targets[i] = _settings.ClampDuty(_settings.SyncAllFans ? _settings.FanSpeed : _settings.PerFanSpeeds[i]);
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate
                     {
-                        int target = _settings.ClampDuty(_settings.SyncAllFans ? _settings.FanSpeed : _settings.PerFanSpeeds[i]);
-                        _control.SetFanSpeed(target, (byte)i);
-                    }
+                        lock (_hwWriteLock)
+                        {
+                            try
+                            {
+                                for (int i = 0; i < _fanCount; i++) _control.SetFanSpeed(targets[i], (byte)i);
+                            }
+                            catch { }
+                        }
+                    });
                 }
             }
             else
@@ -2368,9 +2429,10 @@ namespace AsusFanControlGUI
 
             double nowSec = _animClock.Elapsed.TotalSeconds;
             double dt = nowSec - _lastFrameSec;
+            // Cap software-driven transitions at ~60 FPS to save CPU & GPU power on 144 Hz panels
+            if (dt < 0.0155) return;
             _lastFrameSec = nowSec;
-            if (dt <= 0.0) return;
-            if (dt > 0.05) dt = 0.016; // Clamp spikes after resume/focus change
+            if (dt > 0.05) dt = 0.016;
 
             bool keepRunning = false;
 
