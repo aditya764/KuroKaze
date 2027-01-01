@@ -50,7 +50,7 @@ namespace AsusFanControlGUI
             double diff = _targetTemp - _displayTemp;
             if (Math.Abs(diff) > 0.05)
             {
-                _displayTemp += diff * Math.Min(1.0, dt * 6.0);
+                _displayTemp += diff * (1.0 - Math.Exp(-7.5 * dt));
                 InvalidateVisual();
             }
             else if (_displayTemp != _targetTemp)
@@ -259,7 +259,7 @@ namespace AsusFanControlGUI
             _angle = (_angle + degPerSec * dt) % 360.0;
 
             double diff = _targetDuty - _displayDuty;
-            if (Math.Abs(diff) > 0.1) _displayDuty += diff * Math.Min(1.0, dt * 8.0);
+            if (Math.Abs(diff) > 0.1) _displayDuty += diff * (1.0 - Math.Exp(-9.5 * dt));
             else _displayDuty = _targetDuty;
 
             InvalidateVisual();

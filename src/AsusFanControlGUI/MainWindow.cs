@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -52,8 +53,9 @@ namespace AsusFanControlGUI
         private int _winIoKeepAliveTicks = 0;
 
         private DispatcherTimer _pollTimer;
-        private DispatcherTimer _animTimer;
-        private DateTime _lastAnimTick = DateTime.Now;
+        private readonly Stopwatch _animClock = new Stopwatch();
+        private double _lastFrameSec = 0.0;
+        private bool _renderingHooked = false;
         private Forms.NotifyIcon _trayIcon;
         private bool _forceExit = false;
 
@@ -308,6 +310,29 @@ namespace AsusFanControlGUI
             outer.Children.Add(_windowFrame);
             Content = outer;
 
+            // Smooth interactive 3D parallax tilt on mouse hover over the character showcase (zero idle CPU)
+            root.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (_itachiPanel == null || _introOverlay != null) return;
+                Point pt = e.GetPosition(_itachiPanel);
+                double pw = _itachiPanel.ActualWidth;
+                double ph = _itachiPanel.ActualHeight;
+                if (pw > 10 && ph > 10 && pt.X >= 0 && pt.X <= pw && pt.Y >= 0 && pt.Y <= ph)
+                {
+                    double nx = (pt.X / pw) * 2.0 - 1.0;
+                    double ny = (pt.Y / ph) * 2.0 - 1.0;
+                    if (_itachiPanel.SetHoverTarget(true, nx, ny)) EnsureRenderLoop();
+                }
+                else
+                {
+                    if (_itachiPanel.SetHoverTarget(false, 0.0, 0.0)) EnsureRenderLoop();
+                }
+            };
+            root.MouseLeave += delegate
+            {
+                if (_itachiPanel != null && _itachiPanel.SetHoverTarget(false, 0.0, 0.0)) EnsureRenderLoop();
+            };
+
             SwitchTab("Overview");
             RefreshModeVisuals();
             RefreshPresetVisuals();
@@ -544,12 +569,37 @@ namespace AsusFanControlGUI
                 Theme.BorderColor,
                 new Point(0, 0), new Point(0, 1));
             Border card = new Border();
-            // Translucent smoked-glass card with chamfered asymmetric anime corners
+            // Translucent smoked-glass card with chamfered asymmetric anime corners + subtle 3D hover lift
             card.Background = new SolidColorBrush(Color.FromArgb(206, 17, 10, 15));
             card.BorderBrush = topHighlight;
             card.BorderThickness = new Thickness(1);
             card.CornerRadius = new CornerRadius(14, 3, 14, 3);
             card.Padding = padding;
+            card.RenderTransformOrigin = new Point(0.5, 0.5);
+            TransformGroup tg = new TransformGroup();
+            ScaleTransform st = new ScaleTransform(1.0, 1.0);
+            TranslateTransform tt = new TranslateTransform(0.0, 0.0);
+            tg.Children.Add(st);
+            tg.Children.Add(tt);
+            card.RenderTransform = tg;
+
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            card.MouseEnter += delegate
+            {
+                DoubleAnimation sa = new DoubleAnimation(1.008, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease };
+                DoubleAnimation ta = new DoubleAnimation(-1.5, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease };
+                st.BeginAnimation(ScaleTransform.ScaleXProperty, sa);
+                st.BeginAnimation(ScaleTransform.ScaleYProperty, sa);
+                tt.BeginAnimation(TranslateTransform.YProperty, ta);
+            };
+            card.MouseLeave += delegate
+            {
+                DoubleAnimation sa = new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease };
+                DoubleAnimation ta = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(190)) { EasingFunction = ease };
+                st.BeginAnimation(ScaleTransform.ScaleXProperty, sa);
+                st.BeginAnimation(ScaleTransform.ScaleYProperty, sa);
+                tt.BeginAnimation(TranslateTransform.YProperty, ta);
+            };
             return card;
         }
 
@@ -1687,10 +1737,17 @@ namespace AsusFanControlGUI
         // ---------------------------------------------------------------------
         public void SwitchTab(string tabName)
         {
+            bool changed = (_activeTab != tabName);
             _activeTab = tabName;
             _viewOverview.Visibility = tabName == "Overview" ? Visibility.Visible : Visibility.Collapsed;
             _viewCurve.Visibility = tabName == "Fan Curve" ? Visibility.Visible : Visibility.Collapsed;
             _viewSettings.Visibility = tabName == "Settings" ? Visibility.Visible : Visibility.Collapsed;
+
+            Grid activeView = tabName == "Overview" ? _viewOverview : (tabName == "Fan Curve" ? _viewCurve : _viewSettings);
+            if (changed && activeView != null && IsLoaded)
+            {
+                PlayTabEntrance3D(activeView);
+            }
 
             foreach (KeyValuePair<string, Border> kv in _tabButtons)
             {
@@ -1702,6 +1759,24 @@ namespace AsusFanControlGUI
                 if (_tabAccentBars.ContainsKey(kv.Key))
                     _tabAccentBars[kv.Key].Visibility = active ? Visibility.Visible : Visibility.Collapsed;
             }
+        }
+
+        private static void PlayTabEntrance3D(FrameworkElement view)
+        {
+            view.RenderTransformOrigin = new Point(0.5, 0.5);
+            TransformGroup tg = new TransformGroup();
+            ScaleTransform st = new ScaleTransform(0.968, 0.968);
+            TranslateTransform tt = new TranslateTransform(0.0, 14.0);
+            tg.Children.Add(st);
+            tg.Children.Add(tt);
+            view.RenderTransform = tg;
+
+            CubicEase ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            TimeSpan dur = TimeSpan.FromMilliseconds(260);
+            view.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+            st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.968, 1.0, dur) { EasingFunction = ease });
+            st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.968, 1.0, dur) { EasingFunction = ease });
+            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14.0, 0.0, dur) { EasingFunction = ease });
         }
 
         private void SetMode(string mode, bool applyHardware)
@@ -2185,10 +2260,71 @@ namespace AsusFanControlGUI
 
         private void StartOneShotAnim()
         {
-            _fanBurstRemaining = 0.75;
-            _lastAnimTick = DateTime.Now;
-            if (_animTimer != null && !_animTimer.IsEnabled)
-                _animTimer.Start();
+            _fanBurstRemaining = 0.90;
+            EnsureRenderLoop();
+        }
+
+        private void EnsureRenderLoop()
+        {
+            if (_renderingHooked) return;
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
+            _animClock.Restart();
+            _lastFrameSec = 0.0;
+            _renderingHooked = true;
+            CompositionTarget.Rendering += OnCompositionFrame;
+        }
+
+        private void StopRenderLoop()
+        {
+            if (!_renderingHooked) return;
+            _renderingHooked = false;
+            CompositionTarget.Rendering -= OnCompositionFrame;
+        }
+
+        private void OnCompositionFrame(object sender, EventArgs e)
+        {
+            if (!IsVisible || WindowState == WindowState.Minimized)
+            {
+                StopRenderLoop();
+                return;
+            }
+
+            double nowSec = _animClock.Elapsed.TotalSeconds;
+            double dt = nowSec - _lastFrameSec;
+            _lastFrameSec = nowSec;
+            if (dt <= 0.0) return;
+            if (dt > 0.05) dt = 0.016; // Clamp spikes after resume/focus change
+
+            bool keepRunning = false;
+
+            if (_introOverlay != null && _introOverlay.Visibility == Visibility.Visible)
+            {
+                _introOverlay.Step(dt);
+                keepRunning = true;
+            }
+
+            if (_itachiPanel != null && _itachiPanel.Step(dt))
+            {
+                keepRunning = true;
+            }
+
+            if (_fanBurstRemaining > 0.0)
+            {
+                _fanBurstRemaining -= dt;
+                if (_activeTab == "Overview")
+                {
+                    _tempDial.StepAnimation(dt);
+                    for (int i = 0; i < _fanCards.Count; i++)
+                        _fanCards[i].Gauge.StepAnimation(dt);
+                }
+                keepRunning = true;
+            }
+
+            if (!keepRunning)
+            {
+                // Completely detach CompositionTarget.Rendering when idle -> 0% animation CPU!
+                StopRenderLoop();
+            }
         }
 
         private void OnWindowLoaded(object sender, RoutedEventArgs e)
@@ -2198,54 +2334,8 @@ namespace AsusFanControlGUI
 
             RestartPollTimer();
 
-            _animTimer = new DispatcherTimer(DispatcherPriority.Render);
-            _animTimer.Interval = TimeSpan.FromMilliseconds(33); // Runs ONLY during startup intro or 0.65s preset switch!
-            _lastAnimTick = DateTime.Now;
-            _animTimer.Tick += delegate
-            {
-                if (!IsVisible || WindowState == WindowState.Minimized)
-                {
-                    _animTimer.Stop();
-                    return;
-                }
-                DateTime now = DateTime.Now;
-                double dt = (now - _lastAnimTick).TotalSeconds;
-                _lastAnimTick = now;
-                if (dt > 0.1) dt = 0.033;
-
-                bool keepRunning = false;
-
-                if (_introOverlay != null && _introOverlay.Visibility == Visibility.Visible)
-                {
-                    _introOverlay.Step(dt);
-                    keepRunning = true;
-                }
-
-                if (_itachiPanel != null && _itachiPanel.Step(dt))
-                {
-                    keepRunning = true;
-                }
-
-                if (_fanBurstRemaining > 0.0)
-                {
-                    _fanBurstRemaining -= dt;
-                    if (_activeTab == "Overview")
-                    {
-                        _tempDial.StepAnimation(dt);
-                        for (int i = 0; i < _fanCards.Count; i++)
-                            _fanCards[i].Gauge.StepAnimation(dt);
-                    }
-                    keepRunning = true;
-                }
-
-                if (!keepRunning)
-                {
-                    // Stop timer completely so dashboard sits still at 0% animation CPU!
-                    _animTimer.Stop();
-                }
-            };
-            // Start timer for the opening awakening animation (auto-stops once finished)
-            _animTimer.Start();
+            // Vsync-locked 60/120/144 Hz loop runs ONLY during startup intro, hover tilt, or 0.90s mode switch
+            EnsureRenderLoop();
         }
 
         // ---------------------------------------------------------------------
@@ -2324,7 +2414,7 @@ namespace AsusFanControlGUI
             }
 
             if (_pollTimer != null) _pollTimer.Stop();
-            if (_animTimer != null) _animTimer.Stop();
+            StopRenderLoop();
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
