@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 
 namespace AsusFanControlGUI
 {
@@ -218,15 +219,37 @@ namespace AsusFanControlGUI
     }
 
     // -------------------------------------------------------------------------
-    // Animated Vector Turbine Fan Gauge
+    // GPU-Composited Vector Turbine Fan Gauge
+    // Static outer ring/iris live in _ringVisual; rotor blades live in _rotorVisual
+    // and spin strictly via RotateTransform.Angle (ZERO per-frame redraw/allocation/lag!).
     // -------------------------------------------------------------------------
     public class TurbineFanGauge : FrameworkElement
     {
-        private double _angle = 0.0;
+        private readonly VisualCollection _visuals;
+        private readonly DrawingVisual _ringVisual;
+        private readonly DrawingVisual _rotorVisual;
+        private readonly DrawingVisual _overlayVisual;
+        private readonly RotateTransform _rotorRotate = new RotateTransform(0.0);
+        private readonly TranslateTransform _rotorCenter = new TranslateTransform(0.0, 0.0);
+        private readonly ScaleTransform _rotorScale = new ScaleTransform(1.0, 1.0);
+        private readonly TransformGroup _rotorTransform = new TransformGroup();
+        private readonly AnimationClock _rotorClock;
+        private bool _spinActive = true;
+        private double _lastSpeedRatio = 0.35;
+
         private double _rpm = 0.0;
         private double _displayDuty = 0.0;
         private double _targetDuty = 0.0;
+        private double _lastDrawnDuty = -999.0;
+        private double _lastDrawnRpm = -999.0;
+        private bool _lastDrawnManual = false;
+        private bool _lastRotorManual = false;
+        private bool _rotorBuilt = false;
+        private double _lastSize = -1.0;
+        private double _lastW = -1.0;
+        private double _lastH = -1.0;
         private bool _isManual = false;
+
         private static readonly Geometry BladeGeom = CreateBladeGeometry();
         private static readonly Geometry TomoeGeom = CreateTomoeGeometry(44, 9.5);
         private static readonly SolidColorBrush TrackBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 36, 18, 24)));
@@ -244,6 +267,65 @@ namespace AsusFanControlGUI
         private RadialGradientBrush _cachedHaloGrad;
         private Pen _cachedArcGlowPen;
         private Pen _cachedArcPen;
+
+        public TurbineFanGauge()
+        {
+            _visuals = new VisualCollection(this);
+            _ringVisual = new DrawingVisual();
+            _rotorVisual = new DrawingVisual();
+            _overlayVisual = new DrawingVisual();
+
+            // GPU transform order: rotate around (0,0) -> scale -> translate to center
+            _rotorTransform.Children.Add(_rotorRotate);
+            _rotorTransform.Children.Add(_rotorScale);
+            _rotorTransform.Children.Add(_rotorCenter);
+            _rotorVisual.Transform = _rotorTransform;
+            // Tiny 88x88 GPU texture cache (~30 KB) so spinning never re-tessellates vector curves
+            _rotorVisual.CacheMode = new BitmapCache { EnableClearType = false, RenderAtScale = 1.0 };
+
+            _visuals.Add(_ringVisual);
+            _visuals.Add(_rotorVisual);
+            _visuals.Add(_overlayVisual);
+
+            // Native MIL render-thread rotation (0 managed callbacks, 0 UI-thread lag!)
+            DoubleAnimation spinAnim = new DoubleAnimation(0.0, 360.0, TimeSpan.FromSeconds(1.0));
+            spinAnim.RepeatBehavior = RepeatBehavior.Forever;
+            Timeline.SetDesiredFrameRate(spinAnim, 60);
+            _rotorClock = spinAnim.CreateClock();
+            _rotorClock.Controller.SpeedRatio = _lastSpeedRatio;
+            _rotorRotate.ApplyAnimationClock(RotateTransform.AngleProperty, _rotorClock);
+
+            SizeChanged += delegate { RebuildStaticLayers(true); };
+            Loaded += delegate { RebuildStaticLayers(true); UpdateSpinSpeed(); };
+            Unloaded += delegate { SetSpinActive(false); };
+        }
+
+        public void SetSpinActive(bool active)
+        {
+            if (_spinActive == active) return;
+            _spinActive = active;
+            try
+            {
+                if (active) _rotorClock.Controller.Resume();
+                else _rotorClock.Controller.Pause();
+            }
+            catch { }
+        }
+
+        private void UpdateSpinSpeed()
+        {
+            double rpmEff = _rpm > 50 ? _rpm : (_targetDuty > 0 ? _targetDuty * 45.0 : 180.0);
+            double degPerSec = 34.0 + (rpmEff / 5500.0) * 720.0;
+            double ratio = Math.Max(0.08, Math.Min(3.0, degPerSec / 360.0));
+            if (Math.Abs(ratio - _lastSpeedRatio) > 0.02)
+            {
+                _lastSpeedRatio = ratio;
+                try { _rotorClock.Controller.SpeedRatio = ratio; } catch { }
+            }
+        }
+
+        protected override int VisualChildrenCount { get { return _visuals.Count; } }
+        protected override Visual GetVisualChild(int index) { return _visuals[index]; }
 
         private static SolidColorBrush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
         private static Pen FreezePen(Brush b, double t)
@@ -278,7 +360,13 @@ namespace AsusFanControlGUI
         public double Rpm
         {
             get { return _rpm; }
-            set { _rpm = value; }
+            set
+            {
+                bool changedZero = (_rpm <= 10) != (value <= 10);
+                _rpm = value;
+                UpdateSpinSpeed();
+                if (changedZero || (!_isManual && _displayDuty <= 0)) RebuildStaticLayers(false);
+            }
         }
 
         public double DutyPercent
@@ -288,162 +376,180 @@ namespace AsusFanControlGUI
             {
                 _targetDuty = value;
                 if (_displayDuty == 0 && value > 0) _displayDuty = value;
+                UpdateSpinSpeed();
+                RebuildStaticLayers(false);
             }
         }
 
         public bool IsManual
         {
             get { return _isManual; }
-            set { _isManual = value; InvalidateVisual(); }
+            set
+            {
+                if (_isManual != value)
+                {
+                    _isManual = value;
+                    RebuildStaticLayers(true);
+                }
+            }
         }
 
         public void StepAnimation(double dt)
         {
-            // Speed proportional to live RPM (never stalls/pauses; smooth glide even at idle)
-            double rpmEff = _rpm > 50 ? _rpm : (_targetDuty > 0 ? _targetDuty * 45.0 : 180.0);
-            double degPerSec = 34.0 + (rpmEff / 5500.0) * 720.0;
-            _angle = (_angle + degPerSec * dt) % 360.0;
-
+            // Rotation runs natively on WPF's GPU render thread via _rotorClock; only ease duty arc during bursts.
+            UpdateSpinSpeed();
             double diff = _targetDuty - _displayDuty;
-            if (Math.Abs(diff) > 0.1) _displayDuty += diff * (1.0 - Math.Exp(-9.5 * dt));
-            else _displayDuty = _targetDuty;
-
-            InvalidateVisual();
+            if (Math.Abs(diff) > 0.25)
+            {
+                _displayDuty += diff * (1.0 - Math.Exp(-9.5 * dt));
+                if (Math.Abs(_displayDuty - _lastDrawnDuty) >= 0.8) RebuildStaticLayers(false);
+            }
+            else if (_displayDuty != _targetDuty)
+            {
+                _displayDuty = _targetDuty;
+                RebuildStaticLayers(false);
+            }
         }
 
         private static Geometry CreateBladeGeometry()
         {
-            // Curved ink-black Mangekyo pinwheel blade (3 blades = iconic Itachi eye pattern!)
             PathFigure fig = new PathFigure();
             fig.StartPoint = new Point(0, -4);
             fig.IsClosed = true;
-            fig.Segments.Add(new BezierSegment(
-                new Point(42, -20),
-                new Point(58, -50),
-                new Point(22, -68),
-                true));
-            fig.Segments.Add(new BezierSegment(
-                new Point(2, -70),
-                new Point(-20, -42),
-                new Point(-12, -5),
-                true));
-
-            PathGeometry g = new PathGeometry();
-            g.Figures.Add(fig);
-            if (g.CanFreeze) g.Freeze();
-            return g;
-        }
-
-        private static Geometry CreateTomoeGeometry(double dist, double size)
-        {
-            // Classic comma-shaped tomoe bead (cached & frozen once!)
-            PathFigure fig = new PathFigure();
-            fig.StartPoint = new Point(0, -dist - size);
-            fig.IsClosed = true;
-            fig.Segments.Add(new BezierSegment(
-                new Point(size * 1.4, -dist - size * 0.6),
-                new Point(size * 1.2, -dist + size * 1.1),
-                new Point(-size * 0.2, -dist + size * 1.1),
-                true));
-            fig.Segments.Add(new BezierSegment(
-                new Point(-size * 1.1, -dist + size * 0.8),
-                new Point(-size * 1.5, -dist - size * 0.2),
-                new Point(-size * 2.2, -dist + size * 0.35),
-                true));
-            fig.Segments.Add(new BezierSegment(
-                new Point(-size * 1.5, -dist - size * 0.9),
-                new Point(-size * 0.7, -dist - size * 1.05),
-                new Point(0, -dist - size),
-                true));
+            fig.Segments.Add(new BezierSegment(new Point(42, -20), new Point(58, -50), new Point(22, -68), true));
+            fig.Segments.Add(new BezierSegment(new Point(2, -70), new Point(-20, -42), new Point(-12, -5), true));
             PathGeometry g = new PathGeometry();
             g.Figures.Add(fig);
             g.Freeze();
             return g;
         }
 
-        protected override void OnRender(DrawingContext dc)
+        private static Geometry CreateTomoeGeometry(double dist, double size)
         {
-            double size = Math.Min(ActualWidth, ActualHeight);
-            if (size <= 20) return;
+            PathFigure fig = new PathFigure();
+            fig.StartPoint = new Point(0, -dist - size);
+            fig.IsClosed = true;
+            fig.Segments.Add(new BezierSegment(new Point(size * 1.4, -dist - size * 0.6), new Point(size * 1.2, -dist + size * 1.1), new Point(-size * 0.2, -dist + size * 1.1), true));
+            fig.Segments.Add(new BezierSegment(new Point(-size * 1.1, -dist + size * 0.8), new Point(-size * 1.5, -dist - size * 0.2), new Point(-size * 2.2, -dist + size * 0.35), true));
+            fig.Segments.Add(new BezierSegment(new Point(-size * 1.5, -dist - size * 0.9), new Point(-size * 0.7, -dist - size * 1.05), new Point(0, -dist - size), true));
+            PathGeometry g = new PathGeometry();
+            g.Figures.Add(fig);
+            g.Freeze();
+            return g;
+        }
 
-            Point c = new Point(ActualWidth / 2.0, ActualHeight / 2.0);
+        private void RebuildStaticLayers(bool force)
+        {
+            double aw = ActualWidth > 20 ? ActualWidth : Width;
+            double ah = ActualHeight > 20 ? ActualHeight : Height;
+            if (double.IsNaN(aw) || double.IsNaN(ah) || aw <= 20 || ah <= 20) return;
+
+            double size = Math.Min(aw, ah);
+            bool useMangekyo = (_isManual || _displayDuty > 0);
+            if (!force && _lastSize == size && _lastW == aw && _lastH == ah &&
+                Math.Abs(_displayDuty - _lastDrawnDuty) < 0.8 &&
+                (useMangekyo || Math.Abs(_rpm - _lastDrawnRpm) < 60.0) &&
+                _lastDrawnManual == _isManual && _lastRotorManual == useMangekyo)
+                return;
+
+            _lastSize = size;
+            _lastW = aw;
+            _lastH = ah;
+            _lastDrawnDuty = _displayDuty;
+            _lastDrawnRpm = _rpm;
+            _lastDrawnManual = _isManual;
+
+            Point c = new Point(aw / 2.0, ah / 2.0);
             double outerR = size / 2.0 - 9.0;
+            double irisR = outerR - 6.0;
             double ringStroke = 4.6;
 
             Color accent = _isManual ? Theme.DutyColor(_displayDuty) : Color.FromArgb(255, 225, 29, 72);
             if (_rpm <= 10 && !_isManual) accent = Theme.TextMutedColor;
             EnsureAccentBrushes(accent, ringStroke);
 
-            // Cached deep crimson ambient glow halo
-            dc.DrawEllipse(_cachedHaloGrad, null, c, outerR + 8, outerR + 8);
-
-            // Outer duty track ring
-            double ringR = outerR;
-            dc.DrawEllipse(null, TrackPen, c, ringR, ringR);
-
-            // Outer duty progress arc (starts at -90 deg top)
-            double normDuty = _displayDuty > 0
-                ? Math.Max(0.0, Math.Min(1.0, _displayDuty / 100.0))
-                : Math.Max(0.0, Math.Min(1.0, _rpm / 5500.0));
-            if (normDuty > 0.01)
+            // Static outer halo + track + progress arc + crimson iris
+            using (DrawingContext dc = _ringVisual.RenderOpen())
             {
-                double sweep = normDuty * 359.9;
-                double sRad = -Math.PI / 2.0;
-                double eRad = sRad + sweep * Math.PI / 180.0;
-                Point pStart = new Point(c.X + Math.Cos(sRad) * ringR, c.Y + Math.Sin(sRad) * ringR);
-                Point pEnd = new Point(c.X + Math.Cos(eRad) * ringR, c.Y + Math.Sin(eRad) * ringR);
-                PathFigure pf = new PathFigure();
-                pf.StartPoint = pStart;
-                pf.Segments.Add(new ArcSegment(pEnd, new Size(ringR, ringR), 0, sweep > 180.0, SweepDirection.Clockwise, true));
-                PathGeometry pg = new PathGeometry();
-                pg.Figures.Add(pf);
+                dc.DrawEllipse(_cachedHaloGrad, null, c, outerR + 8, outerR + 8);
+                dc.DrawEllipse(null, TrackPen, c, outerR, outerR);
 
-                dc.DrawGeometry(null, _cachedArcGlowPen, pg);
-                dc.DrawGeometry(null, _cachedArcPen, pg);
+                double normDuty = _displayDuty > 0
+                    ? Math.Max(0.0, Math.Min(1.0, _displayDuty / 100.0))
+                    : Math.Max(0.0, Math.Min(1.0, _rpm / 5500.0));
+                if (normDuty > 0.01)
+                {
+                    double sweep = normDuty * 359.9;
+                    double sRad = -Math.PI / 2.0;
+                    double eRad = sRad + sweep * Math.PI / 180.0;
+                    Point pStart = new Point(c.X + Math.Cos(sRad) * outerR, c.Y + Math.Sin(sRad) * outerR);
+                    Point pEnd = new Point(c.X + Math.Cos(eRad) * outerR, c.Y + Math.Sin(eRad) * outerR);
+                    PathFigure pf = new PathFigure { StartPoint = pStart };
+                    pf.Segments.Add(new ArcSegment(pEnd, new Size(outerR, outerR), 0, sweep > 180.0, SweepDirection.Clockwise, true));
+                    PathGeometry pg = new PathGeometry();
+                    pg.Figures.Add(pf);
+                    pg.Freeze();
+
+                    dc.DrawGeometry(null, _cachedArcGlowPen, pg);
+                    dc.DrawGeometry(null, _cachedArcPen, pg);
+                }
+
+                dc.DrawEllipse(IrisGradBrush, IrisEdgePen, c, irisR, irisR);
+                dc.DrawEllipse(null, IrisInnerRingPen, c, irisR * 0.62, irisR * 0.62);
             }
 
-            // Cached Sharingan Crimson Iris
-            double irisR = outerR - 6.0;
-            dc.DrawEllipse(IrisGradBrush, IrisEdgePen, c, irisR, irisR);
-            dc.DrawEllipse(null, IrisInnerRingPen, c, irisR * 0.62, irisR * 0.62);
-
-            // Smoothly rotating pattern (Auto/EC = 3-Tomoe, Manual/Curve = 3-blade Mangekyo)
+            // Update GPU rotor center/scale transform
             double scale = irisR / 72.0;
-            dc.PushTransform(new TranslateTransform(c.X, c.Y));
-            dc.PushTransform(new ScaleTransform(scale, scale));
-            dc.PushTransform(new RotateTransform(_angle));
+            _rotorScale.ScaleX = scale;
+            _rotorScale.ScaleY = scale;
+            _rotorCenter.X = c.X;
+            _rotorCenter.Y = c.Y;
 
-            if (_isManual || _displayDuty > 0)
+            // Only re-record rotor geometry when switching Auto (Tomoe) <-> Manual (Mangekyo)
+            if (!_rotorBuilt || _lastRotorManual != useMangekyo)
             {
-                for (int i = 0; i < 3; i++)
+                _rotorBuilt = true;
+                _lastRotorManual = useMangekyo;
+                using (DrawingContext rdc = _rotorVisual.RenderOpen())
                 {
-                    dc.PushTransform(new RotateTransform(i * 120.0));
-                    dc.DrawGeometry(InkBlackBrush, BladeEdgePen, BladeGeom);
-                    dc.Pop();
+                    if (useMangekyo)
+                    {
+                        for (int i = 0; i < 3; i++)
+                        {
+                            rdc.PushTransform(new RotateTransform(i * 120.0));
+                            rdc.DrawGeometry(InkBlackBrush, BladeEdgePen, BladeGeom);
+                            rdc.Pop();
+                        }
+                    }
+                    else
+                    {
+                        rdc.DrawEllipse(null, TomoeRingPen, new Point(0, 0), 44, 44);
+                        for (int i = 0; i < 3; i++)
+                        {
+                            rdc.PushTransform(new RotateTransform(i * 120.0));
+                            rdc.DrawGeometry(InkBlackBrush, null, TomoeGeom);
+                            rdc.Pop();
+                        }
+                        rdc.DrawEllipse(InkBlackBrush, null, new Point(0, 0), 14, 14);
+                    }
                 }
             }
-            else
+
+            // Static foreground pupil dot & glass specular reflection
+            using (DrawingContext odc = _overlayVisual.RenderOpen())
             {
-                dc.DrawEllipse(null, TomoeRingPen, new Point(0, 0), 44, 44);
-                for (int i = 0; i < 3; i++)
+                if (useMangekyo)
                 {
-                    dc.PushTransform(new RotateTransform(i * 120.0));
-                    dc.DrawGeometry(InkBlackBrush, null, TomoeGeom);
-                    dc.Pop();
+                    double dotR = Math.Max(4.5, irisR * 0.16);
+                    odc.DrawEllipse(PupilRedBrush, PupilEdgePen, c, dotR, dotR);
                 }
-                dc.DrawEllipse(InkBlackBrush, null, new Point(0, 0), 14, 14);
+                odc.DrawEllipse(GlintBrush, null, new Point(c.X - irisR * 0.34, c.Y - irisR * 0.34), irisR * 0.11, irisR * 0.08);
             }
+        }
 
-            dc.Pop(); // rotate
-            dc.Pop(); // scale
-            dc.Pop(); // translate
-
-            if (_isManual || _displayDuty > 0)
-            {
-                double dotR = Math.Max(4.5, irisR * 0.16);
-                dc.DrawEllipse(PupilRedBrush, PupilEdgePen, c, dotR, dotR);
-            }
-            dc.DrawEllipse(GlintBrush, null, new Point(c.X - irisR * 0.34, c.Y - irisR * 0.34), irisR * 0.11, irisR * 0.08);
+        protected override void OnRender(DrawingContext dc)
+        {
+            RebuildStaticLayers(false);
         }
     }
 

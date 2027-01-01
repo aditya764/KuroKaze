@@ -50,13 +50,16 @@ namespace AsusFanControlGUI
 
         private static void TrimProcessMemory()
         {
-            try
+            // Run asynchronously on ThreadPool with NO WaitForPendingFinalizers stall on UI thread!
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                GC.Collect(2, GCCollectionMode.Optimized);
-                GC.WaitForPendingFinalizers();
-                SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
-            }
-            catch { }
+                try
+                {
+                    GC.Collect(2, GCCollectionMode.Optimized);
+                    SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
+                }
+                catch { }
+            });
         }
 
         private readonly AsusControl _control;
@@ -173,13 +176,13 @@ namespace AsusFanControlGUI
             Loaded += OnWindowLoaded;
             StateChanged += delegate
             {
-                if (WindowState == WindowState.Minimized) TrimProcessMemory();
-                else if (IsVisible) EnsureRenderLoop();
+                if (WindowState == WindowState.Minimized) { SetFanSpinActive(false); TrimProcessMemory(); }
+                else if (IsVisible) { SetFanSpinActive(_activeTab == "Overview"); }
             };
             IsVisibleChanged += delegate
             {
-                if (IsVisible && WindowState != WindowState.Minimized) EnsureRenderLoop();
-                else if (!IsVisible) TrimProcessMemory();
+                if (IsVisible && WindowState != WindowState.Minimized) { SetFanSpinActive(_activeTab == "Overview"); }
+                else if (!IsVisible) { SetFanSpinActive(false); TrimProcessMemory(); }
             };
         }
 
@@ -1815,7 +1818,7 @@ namespace AsusFanControlGUI
             {
                 PlayTabEntrance3D(activeView);
             }
-            if (tabName == "Overview" && IsLoaded) EnsureRenderLoop();
+            SetFanSpinActive(tabName == "Overview" && IsVisible && WindowState != WindowState.Minimized);
 
             foreach (KeyValuePair<string, Border> kv in _tabButtons)
             {
@@ -2332,6 +2335,12 @@ namespace AsusFanControlGUI
             EnsureRenderLoop();
         }
 
+        private void SetFanSpinActive(bool active)
+        {
+            for (int i = 0; i < _fanCards.Count; i++)
+                _fanCards[i].Gauge.SetSpinActive(active);
+        }
+
         private void EnsureRenderLoop()
         {
             if (_renderingHooked) return;
@@ -2382,22 +2391,16 @@ namespace AsusFanControlGUI
                 if (_activeTab == "Overview")
                 {
                     _tempDial.StepAnimation(dt);
+                    for (int i = 0; i < _fanCards.Count; i++)
+                        _fanCards[i].Gauge.StepAnimation(dt);
                 }
-                keepRunning = true;
-            }
-
-            // Keep fan rotors spinning continuously at full GPU refresh rate while Overview is visible
-            // (character & backdrop stay completely still when settled)
-            if (_activeTab == "Overview" && _fanCards.Count > 0)
-            {
-                for (int i = 0; i < _fanCards.Count; i++)
-                    _fanCards[i].Gauge.StepAnimation(dt);
                 keepRunning = true;
             }
 
             if (!keepRunning)
             {
-                // Detach loop automatically when minimized/hidden or on Curve/Settings with no active burst
+                // Detach CompositionTarget.Rendering completely once intro/burst/hover settles!
+                // Fan rotors keep spinning natively on WPF's GPU render thread via AnimationClock!
                 StopRenderLoop();
             }
         }
@@ -2496,6 +2499,7 @@ namespace AsusFanControlGUI
             }
 
             if (_pollTimer != null) _pollTimer.Stop();
+            SetFanSpinActive(false);
             StopRenderLoop();
             if (_trayIcon != null)
             {
