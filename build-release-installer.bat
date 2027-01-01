@@ -3,7 +3,7 @@ setlocal
 set CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 set WPF=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\WPF
 set FX=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319
-set VER=v2.1.0
+set VER=v2.1.1
 
 echo [1/2] Rebuilding open-source app binaries...
 call "%~dp0build.bat"

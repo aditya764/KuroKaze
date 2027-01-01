@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
@@ -34,6 +36,15 @@ namespace AsusFanControlGUI
 
     public class MainWindow : Window
     {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DWM_MARGINS { public int Left, Right, Top, Bottom; }
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref DWM_MARGINS margins);
+
         private readonly AsusControl _control;
         private readonly AppSettings _settings;
         private readonly bool _demoMode;
@@ -126,14 +137,15 @@ namespace AsusFanControlGUI
 
             EnsurePerFanList();
 
-            // Window setup: bold asymmetric anime command shell
+            // Window setup: opaque DirectX Tier-2 GPU-accelerated frame (NO AllowsTransparency / NO software blur!)
+            // Native rounded corners & drop shadow are applied via DWM in OnSourceInitialized.
             Title = "KuroKaze — Thermal Control";
-            Width = 1120;
-            Height = 690;
+            Width = 1088;
+            Height = 658;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             WindowStyle = WindowStyle.None;
-            AllowsTransparency = true;
-            Background = Brushes.Transparent;
+            AllowsTransparency = false;
+            Background = Theme.BgWindow;
             ResizeMode = ResizeMode.NoResize;
             UseLayoutRounding = true;
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
@@ -168,23 +180,37 @@ namespace AsusFanControlGUI
             catch { }
         }
 
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd == IntPtr.Zero) return;
+
+                // Native Windows 11 rounded corners (DWMWCP_ROUND = 2) + crimson border (#5C2030 -> BGR 0x0030205C)
+                int cornerPref = 2;
+                DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int));
+                int borderColor = 0x0030205C;
+                DwmSetWindowAttribute(hwnd, 34, ref borderColor, sizeof(int));
+
+                // 1px glass extension enables native hardware DWM drop shadow with zero CPU blur cost
+                DWM_MARGINS m = new DWM_MARGINS { Left = 0, Right = 0, Top = 0, Bottom = 1 };
+                DwmExtendFrameIntoClientArea(hwnd, ref m);
+            }
+            catch { }
+        }
+
         private void BuildShell()
         {
             Grid outer = new Grid();
-            outer.Margin = new Thickness(16);
 
             _windowFrame = new Border();
             _windowFrame.Background = Theme.BgWindow;
-            _windowFrame.CornerRadius = new CornerRadius(16);
+            _windowFrame.CornerRadius = new CornerRadius(0);
             _windowFrame.BorderBrush = Theme.Freeze(new SolidColorBrush(Color.FromArgb(255, 92, 32, 48)));
             _windowFrame.BorderThickness = new Thickness(1);
             _windowFrame.ClipToBounds = true;
-            DropShadowEffect shadow = new DropShadowEffect();
-            shadow.BlurRadius = 28;
-            shadow.ShadowDepth = 4;
-            shadow.Opacity = 0.78;
-            shadow.Color = Color.FromArgb(255, 30, 0, 10);
-            _windowFrame.Effect = shadow;
 
             // Main 3-Column Asymmetric Layout:
             // Col 0: Sleek Vertical Icon Rail (74px)
@@ -209,19 +235,23 @@ namespace AsusFanControlGUI
                     bi.EndInit();
                     bi.Freeze();
                     Image bgImg = new Image { Source = bi, Stretch = Stretch.UniformToFill, Opacity = 0.55, IsHitTestVisible = false };
+                    RenderOptions.SetBitmapScalingMode(bgImg, BitmapScalingMode.LowQuality);
+                    bgImg.CacheMode = new BitmapCache { EnableClearType = false, RenderAtScale = 1.0 };
                     Grid.SetColumnSpan(bgImg, 3);
                     root.Children.Add(bgImg);
                 }
             }
             catch { }
 
-            // Animated Akatsuki cloud silhouettes + drifting crimson embers & crow feathers
+            // Static Akatsuki cloud silhouettes cached on GPU texture
             _backdrop = new AkatsukiBackdrop();
+            _backdrop.CacheMode = new BitmapCache { EnableClearType = false, RenderAtScale = 1.0 };
             Grid.SetColumnSpan(_backdrop, 2);
             root.Children.Add(_backdrop);
 
-            // Col 2: Full-Character Itachi Uchiha Showcase with live pulsing glowing Sharingan eyes!
+            // Col 2: Full-Character Showcase with hardware-accelerated 3D parallax & burst
             _itachiPanel = new ItachiShowcase();
+            RenderOptions.SetBitmapScalingMode(_itachiPanel, BitmapScalingMode.Linear);
             Grid.SetColumn(_itachiPanel, 2);
             root.Children.Add(_itachiPanel);
 
@@ -2330,11 +2360,18 @@ namespace AsusFanControlGUI
         private void OnWindowLoaded(object sender, RoutedEventArgs e)
         {
             if (_demoMode) SeedDemoHistory();
-            else PollTelemetryOnce(false);
+            else
+            {
+                // Defer first EC/service poll off frame 0 so the opening 3D intro starts instantly at full FPS
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    PollTelemetryOnce(false);
+                }));
+            }
 
             RestartPollTimer();
 
-            // Vsync-locked 60/120/144 Hz loop runs ONLY during startup intro, hover tilt, or 0.90s mode switch
+            // Vsync-locked GPU-accelerated loop (runs ONLY during startup intro, hover tilt, or 0.90s mode switch)
             EnsureRenderLoop();
         }
 

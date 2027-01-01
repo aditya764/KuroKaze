@@ -93,6 +93,22 @@ namespace AsusFanControlGUI
         private static readonly Geometry BladeGeom = CreateBlade();
         private static readonly SolidColorBrush InkBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 8, 3, 5)));
 
+        private static readonly SolidColorBrush BgBaseBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 6, 3, 6)));
+        private static readonly SolidColorBrush NodeDotBrush = Freeze(new SolidColorBrush(Color.FromArgb(225, 255, 232, 220)));
+        private static readonly Pen IrisOutlinePen = FreezePen(Color.FromArgb(255, 8, 3, 5), 4.0);
+        private static readonly Pen PupilOutlinePen = FreezePen(Color.FromArgb(255, 8, 3, 5), 1.4);
+        private static readonly Pen RimHighlightPen = FreezePen(Color.FromArgb(85, 255, 205, 215), 1.6);
+        private static readonly RadialGradientBrush IrisGrad = CreateIrisGrad();
+        private static readonly RadialGradientBrush HaloGrad = CreateHaloGrad();
+        private static readonly FormattedText TitleText = CreateFrozenText("KUROKAZE", Theme.TypefaceBold, 31, Colors.White);
+        private static readonly FormattedText SubText = CreateFrozenText("BLACK   WIND   ·   THERMAL   HUD", Theme.TypefaceMono, 10.5, Color.FromArgb(255, 255, 62, 88));
+        private static readonly SolidColorBrush PupilBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 255, 58, 86)));
+        private static readonly Pen RingCrimsonPen = FreezePen(Color.FromArgb(215, 255, 46, 76), 2.4);
+        private static readonly Pen RingGoldPen = FreezePen(Color.FromArgb(140, 255, 200, 145), 1.3);
+        private static readonly Pen OrbitPen1 = FreezePen(Color.FromArgb(150, 255, 62, 92), 1.6);
+        private static readonly Pen OrbitPen2 = FreezePen(Color.FromArgb(110, 192, 132, 252), 1.2);
+        private static readonly Pen OrbitPen3 = FreezePen(Color.FromArgb(100, 255, 168, 120), 1.0);
+
         public event EventHandler Finished;
 
         public SharinganAwakeningOverlay()
@@ -102,6 +118,24 @@ namespace AsusFanControlGUI
         }
 
         private static SolidColorBrush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
+        private static Pen FreezePen(Color c, double t) { Pen p = new Pen(Freeze(new SolidColorBrush(c)), t); p.Freeze(); return p; }
+        private static RadialGradientBrush CreateIrisGrad()
+        {
+            RadialGradientBrush r = new RadialGradientBrush(Color.FromArgb(255, 255, 46, 72), Color.FromArgb(255, 98, 6, 20));
+            r.GradientOrigin = new Point(0.36, 0.34);
+            r.Freeze();
+            return r;
+        }
+        private static RadialGradientBrush CreateHaloGrad()
+        {
+            RadialGradientBrush r = new RadialGradientBrush(Color.FromArgb(145, 225, 29, 72), Color.FromArgb(0, 225, 29, 72));
+            r.Freeze();
+            return r;
+        }
+        private static FormattedText CreateFrozenText(string text, Typeface tf, double size, Color c)
+        {
+            return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, tf, size, Freeze(new SolidColorBrush(c)));
+        }
 
         public void SetTimeForPreview(double seconds)
         {
@@ -172,20 +206,22 @@ namespace AsusFanControlGUI
             double exitZoom = _elapsed > 1.52 ? (1.0 + Math.Pow((_elapsed - 1.52) / 0.53, 2.0) * 0.22) : 1.0;
             double depthScale = enterScale * exitZoom;
 
-            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb((byte)(250 * fadeOut), 6, 3, 6)), null, new Rect(0, 0, w, h), 16, 16);
+            dc.PushOpacity(fadeOut);
+            dc.DrawRectangle(BgBaseBrush, null, new Rect(0, 0, w, h));
+            dc.Pop();
 
             Point c = new Point(w / 2.0, h / 2.0 - 24.0);
             double irisR = 72.0;
 
-            // Deep atmospheric halo
-            RadialGradientBrush glow = new RadialGradientBrush(
-                Color.FromArgb((byte)(140 * a), 225, 29, 72), Color.FromArgb(0, 225, 29, 72));
-            dc.DrawEllipse(glow, null, c, 210 * depthScale, 210 * depthScale);
+            // Deep atmospheric halo (cached frozen gradient + PushOpacity = zero GC allocation!)
+            dc.PushOpacity(a);
+            dc.DrawEllipse(HaloGrad, null, c, 210 * depthScale, 210 * depthScale);
 
-            // 3D tilted orbital gyroscope rings (creating crisp spatial depth)
-            DrawOrbitalRing(dc, c, 134 * depthScale, 38 * depthScale, -22.0 + _elapsed * 32.0, 1.6, Color.FromArgb((byte)(145 * a), 255, 62, 92));
-            DrawOrbitalRing(dc, c, 152 * depthScale, 46 * depthScale, 28.0 - _elapsed * 26.0, 1.2, Color.FromArgb((byte)(105 * a), 192, 132, 252));
-            DrawOrbitalRing(dc, c, 118 * depthScale, 30 * depthScale, 82.0 + _elapsed * 42.0, 1.0, Color.FromArgb((byte)(95 * a), 255, 168, 120));
+            // 3D tilted orbital gyroscope rings
+            DrawOrbitalRing(dc, c, 134 * depthScale, 38 * depthScale, -22.0 + _elapsed * 32.0, OrbitPen1);
+            DrawOrbitalRing(dc, c, 152 * depthScale, 46 * depthScale, 28.0 - _elapsed * 26.0, OrbitPen2);
+            DrawOrbitalRing(dc, c, 118 * depthScale, 30 * depthScale, 82.0 + _elapsed * 42.0, OrbitPen3);
+            dc.Pop();
 
             // Twin expanding 3D shockwave pulses
             if (_elapsed >= 0.78)
@@ -194,22 +230,19 @@ namespace AsusFanControlGUI
                 double be = EaseOutCubic(bt);
                 double rRing = (70.0 + be * 310.0);
                 double ra = (1.0 - bt) * fadeOut;
-                dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb((byte)(215 * ra), 255, 46, 76)), 3.2 * (1.0 - bt) + 0.8), c, rRing, rRing);
-                dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb((byte)(135 * ra), 255, 200, 145)), 1.3), c, rRing * 0.78, rRing * 0.78);
+                dc.PushOpacity(ra);
+                dc.DrawEllipse(null, RingCrimsonPen, c, rRing, rRing);
+                dc.DrawEllipse(null, RingGoldPen, c, rRing * 0.78, rRing * 0.78);
+                dc.Pop();
             }
 
-            // Central 3D-scaled crest emblem
+            // Central 3D-scaled crest emblem (zero per-frame gradient/brush allocation!)
+            dc.PushOpacity(a);
             dc.PushTransform(new TranslateTransform(c.X, c.Y));
             dc.PushTransform(new ScaleTransform(depthScale, depthScale));
 
-            RadialGradientBrush iris = new RadialGradientBrush(
-                Color.FromArgb((byte)(255 * a), 255, 46, 72),
-                Color.FromArgb((byte)(255 * a), 98, 6, 20));
-            iris.GradientOrigin = new Point(0.36, 0.34); // Subtle 3D spherical lighting offset
-            dc.DrawEllipse(iris, new Pen(InkBrush, 4.0), new Point(0, 0), irisR, irisR);
-
-            // Inner specular glass rim highlight
-            dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb((byte)(85 * a), 255, 205, 215)), 1.6), new Point(0, 0), irisR - 4.0, irisR - 4.0);
+            dc.DrawEllipse(IrisGrad, IrisOutlinePen, new Point(0, 0), irisR, irisR);
+            dc.DrawEllipse(null, RimHighlightPen, new Point(0, 0), irisR - 4.0, irisR - 4.0);
 
             dc.PushTransform(new RotateTransform(_angle));
             for (int i = 0; i < 3; i++)
@@ -220,33 +253,30 @@ namespace AsusFanControlGUI
             }
             dc.Pop();
 
-            dc.DrawEllipse(new SolidColorBrush(Color.FromArgb((byte)(255 * a), 255, 58, 86)), new Pen(InkBrush, 1.4), new Point(0, 0), irisR * 0.16, irisR * 0.16);
+            dc.DrawEllipse(PupilBrush, PupilOutlinePen, new Point(0, 0), irisR * 0.16, irisR * 0.16);
+            dc.Pop();
             dc.Pop();
             dc.Pop();
 
-            // Specular diagonal light gleam sweeping across title at reveal
+            // Cached FormattedText title reveal
             if (_elapsed >= 0.80)
             {
                 double tp = EaseOutCubic((_elapsed - 0.80) / 0.42);
-                double ta = tp * fadeOut;
                 double ty = c.Y + irisR + 28 + (1.0 - tp) * 14.0;
-                FormattedText ft = new FormattedText("KUROKAZE", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    Theme.TypefaceBold, 31, new SolidColorBrush(Color.FromArgb((byte)(255 * ta), 248, 244, 245)));
-                FormattedText sub = new FormattedText("BLACK   WIND   ·   THERMAL   HUD", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    Theme.TypefaceMono, 10.5, new SolidColorBrush(Color.FromArgb((byte)(225 * ta), 255, 62, 88)));
-                dc.DrawText(ft, new Point(c.X - ft.Width / 2.0, ty));
-                dc.DrawText(sub, new Point(c.X - sub.Width / 2.0, ty + 38));
+                dc.PushOpacity(tp * fadeOut);
+                dc.DrawText(TitleText, new Point(c.X - TitleText.Width / 2.0, ty));
+                dc.DrawText(SubText, new Point(c.X - SubText.Width / 2.0, ty + 38));
+                dc.Pop();
             }
         }
 
-        private static void DrawOrbitalRing(DrawingContext dc, Point center, double rx, double ry, double angleDeg, double thickness, Color col)
+        private static void DrawOrbitalRing(DrawingContext dc, Point center, double rx, double ry, double angleDeg, Pen p)
         {
             dc.PushTransform(new TranslateTransform(center.X, center.Y));
             dc.PushTransform(new RotateTransform(angleDeg));
-            dc.DrawEllipse(null, new Pen(new SolidColorBrush(col), thickness), new Point(0, 0), rx, ry);
-            // Bright orbiting node dot for 3D gyroscope cue
+            dc.DrawEllipse(null, p, new Point(0, 0), rx, ry);
             double rad = (angleDeg * 2.1) * Math.PI / 180.0;
-            dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(col.A, 255, 232, 220)), null,
+            dc.DrawEllipse(NodeDotBrush, null,
                 new Point(Math.Cos(rad) * rx, Math.Sin(rad) * ry), 2.8, 2.8);
             dc.Pop();
             dc.Pop();
@@ -290,6 +320,53 @@ namespace AsusFanControlGUI
         private static readonly Pen CalmBracket = FreezePen(Color.FromArgb(145, 255, 46, 76), 1.6);
         private static readonly Pen AdaptiveBracket = FreezePen(Color.FromArgb(175, 192, 132, 252), 1.8);
         private static readonly Pen RageBracket = FreezePen(Color.FromArgb(235, 255, 82, 32), 2.2);
+        private static readonly SolidColorBrush RageEmberBrush = Freeze(new SolidColorBrush(Color.FromArgb(185, 255, 118, 42)));
+        private static readonly SolidColorBrush CalmEmberBrush = Freeze(new SolidColorBrush(Color.FromArgb(115, 255, 52, 82)));
+        private static readonly SolidColorBrush BadgeRageBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 255, 92, 36)));
+        private static readonly SolidColorBrush BadgeAdaptiveBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 192, 132, 252)));
+        private static readonly SolidColorBrush BadgeCalmBrush = Freeze(new SolidColorBrush(Color.FromArgb(255, 255, 62, 88)));
+        private static readonly RadialGradientBrush RageAuraGrad = CreateRadGrad(Color.FromArgb(172, 255, 42, 18), Color.FromArgb(0, 225, 0, 20));
+        private static readonly RadialGradientBrush AdaptiveAuraGrad = CreateRadGrad(Color.FromArgb(95, 192, 132, 252), Color.FromArgb(0, 120, 30, 180));
+        private static readonly RadialGradientBrush RageFlashGrad = CreateRadGrad(Color.FromArgb(0, 255, 40, 20), Color.FromArgb(86, 255, 26, 16));
+        private static readonly RadialGradientBrush SlashSparkGrad = CreateRadGrad(Color.FromArgb(240, 255, 240, 210), Color.FromArgb(0, 255, 60, 25));
+        private static readonly RadialGradientBrush EyeGlowRage = CreateRadGrad(Color.FromArgb(215, 255, 55, 20), Color.FromArgb(0, 255, 0, 20));
+        private static readonly RadialGradientBrush EyeGlowAdaptive = CreateRadGrad(Color.FromArgb(155, 240, 48, 120), Color.FromArgb(0, 240, 0, 20));
+        private static readonly RadialGradientBrush EyeGlowCalm = CreateRadGrad(Color.FromArgb(155, 255, 34, 68), Color.FromArgb(0, 255, 0, 20));
+        private static readonly LinearGradientBrush EyeFlareRage = CreateFlareGrad(Color.FromArgb(245, 255, 160, 95), Color.FromArgb(0, 255, 55, 20));
+        private static readonly LinearGradientBrush EyeFlareCalm = CreateFlareGrad(Color.FromArgb(145, 255, 95, 110), Color.FromArgb(0, 255, 34, 68));
+        private static readonly Pen ShockOuterPen = FreezePen(Color.FromArgb(220, 255, 64, 30), 2.6);
+        private static readonly Pen ShockInnerPen = FreezePen(Color.FromArgb(165, 255, 205, 130), 1.4);
+        private static readonly Pen ShockSpherePen = FreezePen(Color.FromArgb(145, 255, 48, 36), 1.6);
+        private static readonly Pen SlashGlowPen = CreateRoundPen(Color.FromArgb(155, 255, 40, 26), 9.0);
+        private static readonly Pen SlashCorePen = CreateRoundPen(Color.FromArgb(245, 255, 232, 205), 2.2);
+        private static readonly FormattedText BrandTitleFt = new FormattedText("KUROKAZE", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Theme.TypefaceBold, 11.5, Theme.TextPrimary);
+
+        private static RadialGradientBrush CreateRadGrad(Color inner, Color outer)
+        {
+            RadialGradientBrush r = new RadialGradientBrush(inner, outer);
+            r.Freeze();
+            return r;
+        }
+        private static LinearGradientBrush CreateFlareGrad(Color mid, Color edge)
+        {
+            LinearGradientBrush g = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new GradientStop(edge, 0.0),
+                    new GradientStop(mid, 0.5),
+                    new GradientStop(edge, 1.0)
+                }, 0.0);
+            g.Freeze();
+            return g;
+        }
+        private static Pen CreateRoundPen(Color c, double t)
+        {
+            Pen p = new Pen(Freeze(new SolidColorBrush(c)), t);
+            p.StartLineCap = PenLineCap.Round;
+            p.EndLineCap = PenLineCap.Round;
+            p.Freeze();
+            return p;
+        }
 
         public ItachiShowcase()
         {
@@ -365,12 +442,13 @@ namespace AsusFanControlGUI
             double nextX = active ? Math.Max(-1.0, Math.Min(1.0, nx)) : 0.0;
             double nextY = active ? Math.Max(-1.0, Math.Min(1.0, ny)) : 0.0;
             bool changed = active != _hoverActive ||
-                Math.Abs(nextX - _targetTiltX) > 0.008 ||
-                Math.Abs(nextY - _targetTiltY) > 0.008;
+                Math.Abs(nextX - _targetTiltX) > 0.018 ||
+                Math.Abs(nextY - _targetTiltY) > 0.018;
+            if (!changed) return false;
             _hoverActive = active;
             _targetTiltX = nextX;
             _targetTiltY = nextY;
-            return changed;
+            return true;
         }
 
         public bool SetThermalState(string appMode, double tempC, int dutyPercent)
@@ -475,23 +553,18 @@ namespace AsusFanControlGUI
             double parY = _tiltY * 6.0;
             double skewDeg = _tiltX * -1.4;
 
-            // Background layer aura (moves opposite direction to foreground for true 3D depth!)
+            // Background layer aura (cached frozen gradient + PushOpacity = zero GC churn!)
             double auraShiftX = -parX * 0.8;
             double auraShiftY = -parY * 0.8;
             if (_mode == CharacterPoseMode.Rage)
             {
-                double auraP = 0.80 + 0.20 * burstFrac;
-                RadialGradientBrush rageAura = new RadialGradientBrush(
-                    Color.FromArgb((byte)(172 * auraP), 255, 42, 18),
-                    Color.FromArgb(0, 225, 0, 20));
-                dc.DrawEllipse(rageAura, null, new Point(w * 0.5 + auraShiftX, h * 0.34 + auraShiftY), w * 0.78, h * 0.48);
+                dc.PushOpacity(0.80 + 0.20 * burstFrac);
+                dc.DrawEllipse(RageAuraGrad, null, new Point(w * 0.5 + auraShiftX, h * 0.34 + auraShiftY), w * 0.78, h * 0.48);
+                dc.Pop();
             }
             else if (_mode == CharacterPoseMode.Adaptive)
             {
-                RadialGradientBrush vAura = new RadialGradientBrush(
-                    Color.FromArgb(95, 192, 132, 252),
-                    Color.FromArgb(0, 120, 30, 180));
-                dc.DrawEllipse(vAura, null, new Point(w * 0.5 + auraShiftX, h * 0.36 + auraShiftY), w * 0.65, h * 0.36);
+                dc.DrawEllipse(AdaptiveAuraGrad, null, new Point(w * 0.5 + auraShiftX, h * 0.36 + auraShiftY), w * 0.65, h * 0.36);
             }
 
             // Character portrait with smooth 3D perspective zoom + skew tilt
@@ -544,21 +617,20 @@ namespace AsusFanControlGUI
             if (_mode == CharacterPoseMode.Rage && burstFrac > 0.0)
             {
                 Point ecCenter = new Point(drawX + drawW * 0.495, drawY + drawH * 0.255);
-
-                // Tilted 3D orbital shockwave ring expanding in perspective
                 double rOuter = 44.0 + easeOut * 210.0;
                 double rInner = 26.0 + easeOut * 145.0;
+
+                dc.PushOpacity(burstFrac);
                 dc.PushTransform(new TranslateTransform(ecCenter.X, ecCenter.Y));
                 dc.PushTransform(new RotateTransform(-18.0 + easeOut * 24.0));
-                dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb((byte)(220 * burstFrac), 255, 64, 30)), 2.8 * burstFrac + 0.8), new Point(0, 0), rOuter, rOuter * 0.34);
-                dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb((byte)(165 * burstFrac), 255, 205, 130)), 1.4), new Point(0, 0), rInner, rInner * 0.56);
+                dc.DrawEllipse(null, ShockOuterPen, new Point(0, 0), rOuter, rOuter * 0.34);
+                dc.DrawEllipse(null, ShockInnerPen, new Point(0, 0), rInner, rInner * 0.56);
                 dc.Pop();
                 dc.Pop();
+                dc.DrawEllipse(null, ShockSpherePen, ecCenter, rInner * 1.15, rInner * 1.15);
+                dc.DrawRectangle(RageFlashGrad, null, new Rect(0, 0, w, h));
+                dc.Pop();
 
-                // Secondary vertical spherical shockwave ring
-                dc.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb((byte)(145 * burstFrac), 255, 48, 36)), 1.8 * burstFrac + 0.6), ecCenter, rInner * 1.15, rInner * 1.15);
-
-                // Sleek diagonal crimson-white razor energy slash flash across frame
                 double slashAlpha = Math.Sin(burstProg * Math.PI);
                 if (slashAlpha > 0.02)
                 {
@@ -566,51 +638,39 @@ namespace AsusFanControlGUI
                     Point sStart = new Point(w * -0.06, h * 0.64);
                     Point sEnd = new Point(w * (-0.06 + 1.12 * EaseOutExpo(tip)), h * (0.64 - 0.58 * EaseOutExpo(tip)));
 
-                    Pen slashGlow = new Pen(new SolidColorBrush(Color.FromArgb((byte)(155 * slashAlpha), 255, 40, 26)), 10.0 * slashAlpha + 2.0);
-                    slashGlow.StartLineCap = PenLineCap.Round; slashGlow.EndLineCap = PenLineCap.Round;
-                    Pen slashCore = new Pen(new SolidColorBrush(Color.FromArgb((byte)(245 * slashAlpha), 255, 232, 205)), 2.2);
-                    slashCore.StartLineCap = PenLineCap.Round; slashCore.EndLineCap = PenLineCap.Round;
-                    dc.DrawLine(slashGlow, sStart, sEnd);
-                    dc.DrawLine(slashCore, sStart, sEnd);
-
-                    // Bright leading impact flare star
-                    RadialGradientBrush spark = new RadialGradientBrush(
-                        Color.FromArgb((byte)(240 * slashAlpha), 255, 240, 210),
-                        Color.FromArgb(0, 255, 60, 25));
-                    dc.DrawEllipse(spark, null, sEnd, 22.0 * slashAlpha, 22.0 * slashAlpha);
+                    dc.PushOpacity(slashAlpha);
+                    dc.DrawLine(SlashGlowPen, sStart, sEnd);
+                    dc.DrawLine(SlashCorePen, sStart, sEnd);
+                    dc.DrawEllipse(SlashSparkGrad, null, sEnd, 22.0, 22.0);
+                    dc.Pop();
                 }
-
-                // Subtle crimson edge vignette flash
-                RadialGradientBrush flash = new RadialGradientBrush(
-                    Color.FromArgb(0, 255, 40, 20),
-                    Color.FromArgb((byte)(86 * burstFrac), 255, 26, 16));
-                dc.DrawRectangle(flash, null, new Rect(0, 0, w, h));
             }
 
-            // Crisp glowing eye orbs (shifted in 3D parallax with portrait!)
+            // Crisp glowing eye orbs (cached frozen gradients!)
             double pulse = 0.88 + 0.45 * burstFrac;
             double mult = _mode == CharacterPoseMode.Rage ? 1.55 : (_mode == CharacterPoseMode.Focused ? 1.15 : (_mode == CharacterPoseMode.Adaptive ? 1.05 : 0.82));
-            Color eyeCol = _mode == CharacterPoseMode.Rage
-                ? Color.FromArgb(255, 255, 55, 20)
-                : (_mode == CharacterPoseMode.Adaptive ? Color.FromArgb(255, 240, 48, 120) : Color.FromArgb(255, 255, 34, 68));
-
             Point eL = new Point(drawX + drawW * LeftEyeNx + parX * 0.25, drawY + drawH * LeftEyeNy + parY * 0.25);
             Point eR = new Point(drawX + drawW * RightEyeNx + parX * 0.25, drawY + drawH * RightEyeNy + parY * 0.25);
             double glowR = Math.Max(14.0, drawW * 0.056) * mult * pulse;
+            bool isRage = (_mode == CharacterPoseMode.Rage);
+            RadialGradientBrush eg = isRage ? EyeGlowRage : (_mode == CharacterPoseMode.Adaptive ? EyeGlowAdaptive : EyeGlowCalm);
+            LinearGradientBrush ef = isRage ? EyeFlareRage : EyeFlareCalm;
 
-            DrawEyeGlow(dc, eL, glowR, eyeCol, Math.Min(1.0, pulse), _mode == CharacterPoseMode.Rage);
-            DrawEyeGlow(dc, eR, glowR, eyeCol, Math.Min(1.0, pulse), _mode == CharacterPoseMode.Rage);
+            dc.PushOpacity(Math.Min(1.0, pulse));
+            DrawEyeGlowCached(dc, eL, glowR, eg, ef, isRage);
+            DrawEyeGlowCached(dc, eR, glowR, eg, ef, isRage);
+            dc.Pop();
 
-            // Foreground embers with 3D parallax depth offset + upward burst streak during transition
-            int count = _mode == CharacterPoseMode.Rage ? 18 : (_mode == CharacterPoseMode.Calm ? 6 : 10);
+            // Foreground embers (cached frozen brushes!)
+            int count = isRage ? 18 : (_mode == CharacterPoseMode.Calm ? 6 : 10);
+            SolidColorBrush emberBr = isRage ? RageEmberBrush : CalmEmberBrush;
             for (int i = 0; i < count; i++)
             {
                 double depth = 0.6 + (i % 4) * 0.35;
                 double ex = _rageEmbers[i].X * w + parX * depth * 1.4;
                 double ey = _rageEmbers[i].Y * h - (burstProg * 52.0 * _rageEmbers[i].Vy * (burstFrac > 0.0 ? 1.0 : 0.0)) + parY * depth * 1.2;
-                double er = _mode == CharacterPoseMode.Rage ? _rageEmbers[i].Size * 1.02 : _rageEmbers[i].Size * 0.78;
-                Color ec = _mode == CharacterPoseMode.Rage ? Color.FromArgb(185, 255, 118, 42) : Color.FromArgb(115, 255, 52, 82);
-                dc.DrawEllipse(new SolidColorBrush(ec), null, new Point(ex, ey), er, er * (burstFrac > 0.0 ? 1.65 : 1.0));
+                double er = isRage ? _rageEmbers[i].Size * 1.02 : _rageEmbers[i].Size * 0.78;
+                dc.DrawEllipse(emberBr, null, new Point(ex, ey), er, er * (burstFrac > 0.0 ? 1.65 : 1.0));
             }
 
             // Smooth left & bottom obsidian fade
@@ -631,15 +691,12 @@ namespace AsusFanControlGUI
             string modeTitle = _mode == CharacterPoseMode.Rage ? "RAGE  ·  OVERDRIVE"
                 : (_mode == CharacterPoseMode.Adaptive ? "CURVE  ·  ADAPTIVE"
                 : (_mode == CharacterPoseMode.Focused ? "MANUAL  ·  FOCUSED" : "AUTO  ·  CALM STANCE"));
-            Color badgeCol = _mode == CharacterPoseMode.Rage ? Color.FromArgb(255, 255, 92, 36)
-                : (_mode == CharacterPoseMode.Adaptive ? Color.FromArgb(255, 192, 132, 252)
-                : Color.FromArgb(255, 255, 62, 88));
+            SolidColorBrush badgeBr = _mode == CharacterPoseMode.Rage ? BadgeRageBrush
+                : (_mode == CharacterPoseMode.Adaptive ? BadgeAdaptiveBrush : BadgeCalmBrush);
 
-            FormattedText tFt = new FormattedText("KUROKAZE", CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight, Theme.TypefaceBold, 11.5, Theme.TextPrimary);
             FormattedText sFt = new FormattedText(modeTitle + "   ·   " + _tempLabel, CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight, Theme.TypefaceMono, 9.2, new SolidColorBrush(badgeCol));
-            dc.DrawText(tFt, new Point(w / 2.0 - tFt.Width / 2.0, h - 54));
+                FlowDirection.LeftToRight, Theme.TypefaceMono, 9.2, badgeBr);
+            dc.DrawText(BrandTitleFt, new Point(w / 2.0 - BrandTitleFt.Width / 2.0, h - 54));
             dc.DrawText(sFt, new Point(w / 2.0 - sFt.Width / 2.0, h - 36));
         }
 
@@ -648,22 +705,11 @@ namespace AsusFanControlGUI
             return t >= 1.0 ? 1.0 : (1.0 - Math.Pow(2.0, -10.0 * Math.Max(0.0, t)));
         }
 
-        private static void DrawEyeGlow(DrawingContext dc, Point center, double glowR, Color col, double pulse, bool rage)
+        private static void DrawEyeGlowCached(DrawingContext dc, Point center, double glowR, RadialGradientBrush outer, LinearGradientBrush flare, bool rage)
         {
-            RadialGradientBrush outer = new RadialGradientBrush(
-                Color.FromArgb((byte)Math.Min(240, (rage ? 210 : 150) * pulse), col.R, col.G, col.B),
-                Color.FromArgb(0, col.R, 0, 20));
             dc.DrawEllipse(outer, null, center, glowR * (rage ? 1.9 : 1.38), glowR * 0.90);
-
             double flareW = glowR * (rage ? 4.8 : 2.4);
             double flareH = rage ? 2.8 : 1.6;
-            LinearGradientBrush flare = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new GradientStop(Color.FromArgb(0, col.R, col.G, col.B), 0.0),
-                    new GradientStop(Color.FromArgb((byte)Math.Min(255, (rage ? 245 : 145) * pulse), 255, rage ? (byte)160 : (byte)95, rage ? (byte)95 : (byte)110), 0.5),
-                    new GradientStop(Color.FromArgb(0, col.R, col.G, col.B), 1.0)
-                }, 0.0);
             dc.DrawRectangle(flare, null, new Rect(center.X - flareW * 0.5, center.Y - flareH * 0.5, flareW, flareH));
         }
     }
