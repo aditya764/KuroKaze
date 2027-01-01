@@ -406,28 +406,33 @@ namespace AsusFanControlGUI
                 {
                     if (File.Exists(customPaths[i]))
                     {
-                        BitmapImage cbi = new BitmapImage();
-                        cbi.BeginInit();
-                        cbi.UriSource = new Uri(customPaths[i], UriKind.Absolute);
-                        cbi.DecodePixelWidth = 420;
-                        cbi.CacheOption = BitmapCacheOption.OnLoad;
-                        cbi.EndInit();
-                        cbi.Freeze();
-                        return cbi;
+                        using (FileStream fs = File.OpenRead(customPaths[i]))
+                        {
+                            BitmapImage cbi = new BitmapImage();
+                            cbi.BeginInit();
+                            cbi.StreamSource = fs;
+                            cbi.DecodePixelWidth = 380;
+                            cbi.CacheOption = BitmapCacheOption.OnLoad;
+                            cbi.EndInit();
+                            cbi.Freeze();
+                            return cbi;
+                        }
                     }
                 }
 
-                Stream s = typeof(ItachiShowcase).Assembly.GetManifestResourceStream("eclipse_warrior.jpg");
-                if (s != null)
+                using (Stream s = typeof(ItachiShowcase).Assembly.GetManifestResourceStream("eclipse_warrior.jpg"))
                 {
-                    BitmapImage bi = new BitmapImage();
-                    bi.BeginInit();
-                    bi.StreamSource = s;
-                    bi.DecodePixelWidth = 420;
-                    bi.CacheOption = BitmapCacheOption.OnLoad;
-                    bi.EndInit();
-                    bi.Freeze();
-                    return bi;
+                    if (s != null)
+                    {
+                        BitmapImage bi = new BitmapImage();
+                        bi.BeginInit();
+                        bi.StreamSource = s;
+                        bi.DecodePixelWidth = 380;
+                        bi.CacheOption = BitmapCacheOption.OnLoad;
+                        bi.EndInit();
+                        bi.Freeze();
+                        return bi;
+                    }
                 }
             }
             catch { }

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.Web.Script.Serialization;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace AsusFanControlGUI
 {
@@ -19,6 +21,10 @@ namespace AsusFanControlGUI
         }
     }
 
+    /// <summary>
+    /// Portable settings with a tiny zero-dependency JSON serializer/parser
+    /// (drops System.Web.Extensions.dll / ASP.NET JavaScriptSerializer to save RAM).
+    /// </summary>
     public class AppSettings
     {
         public const int SafeMin = 40;
@@ -156,6 +162,66 @@ namespace AsusFanControlGUI
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.json"); }
         }
 
+        private static int ParseInt(string json, string key, int fallback)
+        {
+            Match m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(-?\\d+)");
+            int val;
+            if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out val))
+                return val;
+            return fallback;
+        }
+
+        private static bool ParseBool(string json, string key, bool fallback)
+        {
+            Match m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(true|false)", RegexOptions.IgnoreCase);
+            if (m.Success) return string.Equals(m.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
+            return fallback;
+        }
+
+        private static string ParseString(string json, string key, string fallback)
+        {
+            Match m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"([^\"]*)\"");
+            if (m.Success) return m.Groups[1].Value;
+            return fallback;
+        }
+
+        private static List<int> ParseIntList(string json, string key)
+        {
+            Match m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\\[([^\\]]*)\\]");
+            if (!m.Success) return null;
+            List<int> list = new List<int>();
+            MatchCollection nums = Regex.Matches(m.Groups[1].Value, "-?\\d+");
+            for (int i = 0; i < nums.Count; i++)
+            {
+                int v;
+                if (int.TryParse(nums[i].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
+                    list.Add(v);
+            }
+            return list.Count > 0 ? list : null;
+        }
+
+        private static List<CurvePoint> ParseCurvePoints(string json)
+        {
+            Match m = Regex.Match(json, "\"CurvePoints\"\\s*:\\s*\\[(.*?)\\]", RegexOptions.Singleline);
+            if (!m.Success) return null;
+            List<CurvePoint> pts = new List<CurvePoint>();
+            MatchCollection objs = Regex.Matches(m.Groups[1].Value, "\\{([^\\}]*)\\}");
+            for (int i = 0; i < objs.Count; i++)
+            {
+                string obj = objs[i].Groups[1].Value;
+                Match mt = Regex.Match(obj, "\"Temp\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)");
+                Match md = Regex.Match(obj, "\"Duty\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)");
+                double t, d;
+                if (mt.Success && md.Success &&
+                    double.TryParse(mt.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out t) &&
+                    double.TryParse(md.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                {
+                    pts.Add(new CurvePoint(t, d));
+                }
+            }
+            return pts.Count >= 2 ? pts : null;
+        }
+
         public static AppSettings Load()
         {
             try
@@ -164,20 +230,27 @@ namespace AsusFanControlGUI
                 if (File.Exists(path))
                 {
                     string json = File.ReadAllText(path);
-                    JavaScriptSerializer ser = new JavaScriptSerializer();
-                    AppSettings loaded = ser.Deserialize<AppSettings>(json);
-                    if (loaded != null)
-                    {
-                        if (loaded.CurvePoints == null || loaded.CurvePoints.Count < 2)
-                            loaded.CurvePoints = GetPresetCurve("Balanced");
-                        if (loaded.PerFanSpeeds == null || loaded.PerFanSpeeds.Count == 0)
-                            loaded.PerFanSpeeds = new List<int> { loaded.FanSpeed, loaded.FanSpeed };
-                        if (loaded.RefreshIntervalMs < 500)
-                            loaded.RefreshIntervalMs = 2000;
-                        if (loaded.Mode != "Auto" && loaded.Mode != "Manual" && loaded.Mode != "Curve")
-                            loaded.Mode = "Auto";
-                        return loaded;
-                    }
+                    AppSettings s = new AppSettings();
+                    s.FanSpeed = ParseInt(json, "FanSpeed", s.FanSpeed);
+                    s.SyncAllFans = ParseBool(json, "SyncAllFans", s.SyncAllFans);
+                    s.Mode = ParseString(json, "Mode", s.Mode);
+                    s.TurnOffControlOnExit = ParseBool(json, "TurnOffControlOnExit", s.TurnOffControlOnExit);
+                    s.ForbidUnsafeSettings = ParseBool(json, "ForbidUnsafeSettings", s.ForbidUnsafeSettings);
+                    s.MinimizeToTrayOnClose = ParseBool(json, "MinimizeToTrayOnClose", s.MinimizeToTrayOnClose);
+                    s.AutoRefreshStats = ParseBool(json, "AutoRefreshStats", s.AutoRefreshStats);
+                    s.RefreshIntervalMs = ParseInt(json, "RefreshIntervalMs", s.RefreshIntervalMs);
+                    s.CurveHysteresisC = ParseInt(json, "CurveHysteresisC", s.CurveHysteresisC);
+
+                    List<int> pfs = ParseIntList(json, "PerFanSpeeds");
+                    if (pfs != null) s.PerFanSpeeds = pfs;
+                    else s.PerFanSpeeds = new List<int> { s.FanSpeed, s.FanSpeed };
+
+                    List<CurvePoint> cps = ParseCurvePoints(json);
+                    if (cps != null) s.CurvePoints = cps;
+
+                    if (s.RefreshIntervalMs < 500) s.RefreshIntervalMs = 2000;
+                    if (s.Mode != "Auto" && s.Mode != "Manual" && s.Mode != "Curve") s.Mode = "Auto";
+                    return s;
                 }
             }
             catch
@@ -191,9 +264,42 @@ namespace AsusFanControlGUI
         {
             try
             {
-                JavaScriptSerializer ser = new JavaScriptSerializer();
-                string json = ser.Serialize(this);
-                File.WriteAllText(SettingsPath, json);
+                StringBuilder sb = new StringBuilder(320);
+                sb.Append('{');
+                sb.Append("\"FanSpeed\":").Append(FanSpeed.ToString(CultureInfo.InvariantCulture));
+                sb.Append(",\"PerFanSpeeds\":[");
+                if (PerFanSpeeds != null)
+                {
+                    for (int i = 0; i < PerFanSpeeds.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append(PerFanSpeeds[i].ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+                sb.Append(']');
+                sb.Append(",\"SyncAllFans\":").Append(SyncAllFans ? "true" : "false");
+                sb.Append(",\"Mode\":\"").Append(Mode == "Manual" || Mode == "Curve" ? Mode : "Auto").Append('"');
+                sb.Append(",\"TurnOffControlOnExit\":").Append(TurnOffControlOnExit ? "true" : "false");
+                sb.Append(",\"ForbidUnsafeSettings\":").Append(ForbidUnsafeSettings ? "true" : "false");
+                sb.Append(",\"MinimizeToTrayOnClose\":").Append(MinimizeToTrayOnClose ? "true" : "false");
+                sb.Append(",\"AutoRefreshStats\":").Append(AutoRefreshStats ? "true" : "false");
+                sb.Append(",\"RefreshIntervalMs\":").Append(RefreshIntervalMs.ToString(CultureInfo.InvariantCulture));
+                sb.Append(",\"CurveHysteresisC\":").Append(CurveHysteresisC.ToString(CultureInfo.InvariantCulture));
+                sb.Append(",\"CurvePoints\":[");
+                if (CurvePoints != null)
+                {
+                    for (int i = 0; i < CurvePoints.Count; i++)
+                    {
+                        if (i > 0) sb.Append(',');
+                        sb.Append("{\"Temp\":")
+                          .Append(CurvePoints[i].Temp.ToString("0.#", CultureInfo.InvariantCulture))
+                          .Append(",\"Duty\":")
+                          .Append(CurvePoints[i].Duty.ToString("0.#", CultureInfo.InvariantCulture))
+                          .Append('}');
+                    }
+                }
+                sb.Append("]}");
+                File.WriteAllText(SettingsPath, sb.ToString());
             }
             catch
             {

@@ -45,6 +45,20 @@ namespace AsusFanControlGUI
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref DWM_MARGINS margins);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
+
+        private static void TrimProcessMemory()
+        {
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Optimized);
+                GC.WaitForPendingFinalizers();
+                SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
+            }
+            catch { }
+        }
+
         private readonly AsusControl _control;
         private readonly AppSettings _settings;
         private readonly bool _demoMode;
@@ -157,8 +171,16 @@ namespace AsusFanControlGUI
             AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
             Closing += OnWindowClosing;
             Loaded += OnWindowLoaded;
-            StateChanged += delegate { if (WindowState != WindowState.Minimized && IsVisible) EnsureRenderLoop(); };
-            IsVisibleChanged += delegate { if (IsVisible && WindowState != WindowState.Minimized) EnsureRenderLoop(); };
+            StateChanged += delegate
+            {
+                if (WindowState == WindowState.Minimized) TrimProcessMemory();
+                else if (IsVisible) EnsureRenderLoop();
+            };
+            IsVisibleChanged += delegate
+            {
+                if (IsVisible && WindowState != WindowState.Minimized) EnsureRenderLoop();
+                else if (!IsVisible) TrimProcessMemory();
+            };
         }
 
         private void EnsurePerFanList()
@@ -223,31 +245,31 @@ namespace AsusFanControlGUI
             root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(340) });
 
-            // Embedded atmospheric blood-moon JPG backdrop (behind everything in col 0+1)
+            // Embedded atmospheric blood-moon JPG backdrop (low decode width, disposed stream, no bloated BitmapCache)
             try
             {
-                System.IO.Stream bs = typeof(MainWindow).Assembly.GetManifestResourceStream("crimson_bg.jpg");
-                if (bs != null)
+                using (System.IO.Stream bs = typeof(MainWindow).Assembly.GetManifestResourceStream("crimson_bg.jpg"))
                 {
-                    BitmapImage bi = new BitmapImage();
-                    bi.BeginInit();
-                    bi.StreamSource = bs;
-                    bi.DecodePixelWidth = 720;
-                    bi.CacheOption = BitmapCacheOption.OnLoad;
-                    bi.EndInit();
-                    bi.Freeze();
-                    Image bgImg = new Image { Source = bi, Stretch = Stretch.UniformToFill, Opacity = 0.55, IsHitTestVisible = false };
-                    RenderOptions.SetBitmapScalingMode(bgImg, BitmapScalingMode.LowQuality);
-                    bgImg.CacheMode = new BitmapCache { EnableClearType = false, RenderAtScale = 1.0 };
-                    Grid.SetColumnSpan(bgImg, 3);
-                    root.Children.Add(bgImg);
+                    if (bs != null)
+                    {
+                        BitmapImage bi = new BitmapImage();
+                        bi.BeginInit();
+                        bi.StreamSource = bs;
+                        bi.DecodePixelWidth = 480;
+                        bi.CacheOption = BitmapCacheOption.OnLoad;
+                        bi.EndInit();
+                        bi.Freeze();
+                        Image bgImg = new Image { Source = bi, Stretch = Stretch.UniformToFill, Opacity = 0.55, IsHitTestVisible = false };
+                        RenderOptions.SetBitmapScalingMode(bgImg, BitmapScalingMode.LowQuality);
+                        Grid.SetColumnSpan(bgImg, 3);
+                        root.Children.Add(bgImg);
+                    }
                 }
             }
             catch { }
 
-            // Static Akatsuki cloud silhouettes cached on GPU texture
+            // Lightweight static Akatsuki cloud silhouettes (0% idle CPU, no extra surface allocation)
             _backdrop = new AkatsukiBackdrop();
-            _backdrop.CacheMode = new BitmapCache { EnableClearType = false, RenderAtScale = 1.0 };
             Grid.SetColumnSpan(_backdrop, 2);
             root.Children.Add(_backdrop);
 
@@ -331,7 +353,7 @@ namespace AsusFanControlGUI
                 {
                     root.Children.Remove(_introOverlay);
                     _introOverlay = null;
-                    GC.Collect(1, GCCollectionMode.Optimized);
+                    TrimProcessMemory();
                 }
             };
             Grid.SetColumnSpan(_introOverlay, 3);
@@ -395,7 +417,20 @@ namespace AsusFanControlGUI
             try
             {
                 string pngPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "icon_256.png");
-                if (File.Exists(pngPath)) logoImg.Source = BitmapFrame.Create(new Uri(pngPath, UriKind.Absolute));
+                if (File.Exists(pngPath))
+                {
+                    using (FileStream fs = File.OpenRead(pngPath))
+                    {
+                        BitmapImage bi = new BitmapImage();
+                        bi.BeginInit();
+                        bi.StreamSource = fs;
+                        bi.DecodePixelWidth = 64;
+                        bi.CacheOption = BitmapCacheOption.OnLoad;
+                        bi.EndInit();
+                        bi.Freeze();
+                        logoImg.Source = bi;
+                    }
+                }
             }
             catch { }
             Grid.SetRow(logoImg, 0);

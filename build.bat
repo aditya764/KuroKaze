@@ -25,7 +25,6 @@ echo [2/2] Building AsusFanControlGUI.exe (x64 WPF)...
   /r:"%WPF%\PresentationFramework.dll" ^
   /r:"%WPF%\WindowsBase.dll" ^
   /r:"%FX%\System.Xaml.dll" ^
-  /r:"%FX%\System.Web.Extensions.dll" ^
   /r:"%FX%\System.Windows.Forms.dll" ^
   /r:"%FX%\System.Drawing.dll" ^
   /out:"%~dp0AsusFanControlGUI.exe" ^

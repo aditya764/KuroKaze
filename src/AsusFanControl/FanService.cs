@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Threading;
 
@@ -17,6 +18,9 @@ namespace AsusFanControl
     /// </summary>
     public class KuroKazeService : ServiceBase
     {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
+
         private readonly object _ctlLock = new object();
         private AsusControl _control;
         private volatile bool _stopping;
@@ -132,6 +136,12 @@ namespace AsusFanControl
             finally
             {
                 _initializing = false;
+                try
+                {
+                    GC.Collect(2, GCCollectionMode.Optimized);
+                    SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
+                }
+                catch { }
             }
         }
 
